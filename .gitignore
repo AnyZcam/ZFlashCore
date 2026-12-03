@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+out/
+build/
+build-*/
+payload/build/
+payload/build-*/

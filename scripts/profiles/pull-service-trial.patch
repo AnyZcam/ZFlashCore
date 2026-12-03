@@ -1,0 +1,61 @@
+--- a/shell.c
++++ b/shell.c
+@@ -107,8 +107,10 @@
+ #ifndef PAYLOAD_NO_NAND
+     if (whiteboard_get()->info.mount!=WB_ARENA_UNAVAILABLE) nand_scout_monitor();
+ #endif
++    nvme_card_pull_read(sh.dev_running && sh.dev_op == SAP1_OP_CARD_PULL && sh.job == XF_SEND);
+ }
+ static FRESULT io_end(FRESULT result) {
++    nvme_card_pull_read(0);
+     uint32_t elapsed=shell_diag.ticks-io_start;
+     shell_diag.io_last=elapsed;
+     if (elapsed>shell_diag.io_max) shell_diag.io_max=elapsed;
+--- a/nvme_c.h
++++ b/nvme_c.h
+@@ -65,6 +65,8 @@
+ /* Positive proof that neither queue retains a posted command. Fatal/uncertain
+  * completions never satisfy this; an error return alone is not retirement. */
+ int nvme_dma_retired(void);
++/* Scope is one framed card-body f_read, including all its FatFs subreads. */
++void nvme_card_pull_read(int active);
+ #endif
+ int nvme_post(int qid, const struct cmdrec *cmd);
+ /* budget counts CQ samples; 0 means one nonblocking sample. Returns AGAIN if
+--- a/nvme_c.c
++++ b/nvme_c.c
+@@ -53,6 +53,25 @@
+ int nvme_is_ready(void) { return ready; }
+ #ifdef USB_SHELL
+ int nvme_dma_retired(void) { return ready && !pending[0].active && !pending[1].active; }
++
++static enum { PULL_IO_OFF, PULL_IO_FIRST, PULL_IO_SERVICED } pull_io;
++static u64 pull_usb_return;
++
++void nvme_card_pull_read(int active) {
++    pull_io = active ? PULL_IO_FIRST : PULL_IO_OFF;
++}
++
++static void service_storage_usb(int completion) {
++    if (pull_io != PULL_IO_OFF) {
++        if (pull_io == PULL_IO_SERVICED && completion == NVME_OK &&
++            io_ticks() - pull_usb_return < PAYLOAD_COUNTER_TICKS_MS)
++            return;
++        pull_io = PULL_IO_SERVICED;
++    }
++    shell_storage_poll();
++    /* A long USB pass does not spend the next service interval. */
++    if (pull_io != PULL_IO_OFF) pull_usb_return = io_ticks();
++}
+ #endif
+ u64 blk_sector_count(void) { return sector_count; }
+ int nvme_post(int qid, const struct cmdrec *cmd) {
+@@ -139,7 +158,7 @@
+             }
+         } else
+ #endif
+-        if (!shell_patch_active()) shell_storage_poll();
++        if (!shell_patch_active()) service_storage_usb(r);
+     } while (r == NVME_AGAIN);
+ #else
+     do { r = nvme_complete(qid, 4096); } while (r == NVME_AGAIN);

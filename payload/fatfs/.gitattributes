@@ -1,0 +1,3 @@
+# Keep upstream header line endings and the matching downstream patch byte-exact.
+ff.h -text whitespace=cr-at-eol
+sappos-exfat.patch -text whitespace=cr-at-eol

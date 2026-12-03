@@ -1,0 +1,58 @@
+{
+  "release": "FatFs R0.16, official patch 1 then patch 2",
+  "inputs": [
+    {
+      "path": "fatResearch/upstream/fatfs-r016/source/ff.c",
+      "sha256": "dbeae3d7d22dbc070983e31af897fa5e43d29c726a0a240fe9589ffe2ec0ef1e"
+    },
+    {
+      "path": "fatResearch/upstream/fatfs-r016/source/ff.h",
+      "sha256": "42920ae4d6080bfc2a72d92a9969b5e94eeaff070e5e71d90da9ab6d7d8e158e"
+    },
+    {
+      "path": "fatResearch/upstream/fatfs-r016/source/diskio.h",
+      "sha256": "1c2b29f53e061c55d43b2e412c3a61320b2621bac7561a05e275514baa44785a"
+    },
+    {
+      "path": "fatResearch/upstream/fatfs-r016/source/ffunicode.c",
+      "sha256": "3f1632c1f1e64b0b683b0d7e51341b9870728f398604869dd8211f1819509a8e"
+    },
+    {
+      "path": "fatResearch/upstream/fatfs-patches/ff16p1.diff",
+      "sha256": "7996ddc3135f3d534a8153f7d75d587030e5c8551b003c3b7ee823ffb7fc64bf"
+    },
+    {
+      "path": "fatResearch/upstream/fatfs-patches/ff16p2.diff",
+      "sha256": "5cd39f1fc299f0f1dec9fa1ce544dc0bc048b2f6eb3b8161476ed20f9cf1e290"
+    },
+    {
+      "path": "fatResearch/recommended/ffconf.h",
+      "sha256": "740454bfc4c9248ac170ab3aa5945d8cd88f67462b0dfa60ae5418eb0cc483d7"
+    }
+  ],
+  "patch_output": [
+    "patching file ff.c\n",
+    "patching file ff.c\n",
+    "patching file ff.c\npatching file ff.h\n"
+  ],
+  "vendored_sha256": {
+    "ff.c": "b240ff1fb1571c80d2acc736c7888d30442653c7cbcb82fa45263138500a96e9",
+    "ff.h": "96791e3ced925b0d779da213fd91a46ecf202dd80dc7e07263eaf7775a0d2a14",
+    "diskio.h": "1c2b29f53e061c55d43b2e412c3a61320b2621bac7561a05e275514baa44785a",
+    "ffunicode.c": "3f1632c1f1e64b0b683b0d7e51341b9870728f398604869dd8211f1819509a8e"
+  },
+  "config_changes_from_recommended": {
+    "FF_FS_NORTC": 1,
+    "FF_NORTC_MON": 11,
+    "FF_NORTC_MDAY": 6,
+    "FF_NORTC_YEAR": 2026
+  },
+  "config_sha256": "00971e45b8c252195e6daf0ff9c36510886fea80624d1b932e9fe7c7c4b35057",
+  "local_patch": {
+    "path": "fatfs/sappos-exfat.patch",
+    "sha256": "93743cd5af1ca30f6b17f774dd2c7fd43b8fc7adc201a9681cabc6961d2d4232",
+    "base_ff_sha256": "3c30280ffe2d0fb19a5241d9ed9f20a2c3911c2861652ebf6ad57f74fb369250",
+    "changes": "exFAT access timestamps on create/sync/mkdir and ValidDataLength on read-only file handles"
+  },
+  "license": "Original ChaN copyright/redistribution notices retained in sources"
+}

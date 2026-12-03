@@ -1,0 +1,64 @@
+#ifndef ZFLASH_NOR_H
+#define ZFLASH_NOR_H
+#include <stdint.h>
+#include "model_profile.h"
+#define NOR_BASE 0x40000000u
+#define NOR_CONTROL 0x0e007000u
+#define NOR_BOUND 0x08000000u /* FACT stock software window; capacity UNKNOWN. */
+#define NOR_UNIT 0x20000u
+#define NOR_BOOT_END 0x160000u /* Conservative pre-MAIN policy bound (byte-addressed);
+ * Units 0..10; supplied loader file ends 0xe4000. */
+#define NOR_DATA_MAX 512u
+#define NOR_SHELL_DATA_MAX 32u
+enum nor_result { NOR_OK, NOR_ARGUMENT, NOR_BUS, NOR_TIMEOUT, NOR_CANCEL,
+    /* Value 5 retained for diagnostic compatibility; no longer returned. */
+    NOR_POISONED, NOR_NOT_ERASED, NOR_VERIFY, NOR_FLASH_ERROR, NOR_BUSY };
+struct nor_diagnostics {
+    uint32_t poisoned, result, cleanup, phase, last_command, last_transfer;
+    uint32_t geometry, status05, status70, mismatch, expected, actual;
+    /* Sticky first failure, independent of later operation results. Phase is
+     * the last phase reached at latching, not necessarily the fault site. */
+    uint32_t poison_result, poison_cleanup, poison_phase;
+};
+extern struct nor_diagnostics nor_diag;
+int nor_span(uint32_t off, uint32_t len);
+#ifndef PAYLOAD_NOR_READONLY
+int nor_danger(uint32_t unit);
+#endif
+int nor_read(uint32_t off, void *bytes, uint32_t len);
+int nor_stream_read(uint32_t off, void *bytes, uint32_t len);
+int nor_stream_crc_read(uint32_t off, void *bytes, uint32_t len, uint32_t *crc);
+/* Shared whole-range NOR verify/hash readers (4 KiB I-cache windows + control points). */
+int nor_flash_read(uint32_t off, void *bytes, uint32_t len);
+int nor_flash_crc_read(uint32_t off, void *bytes, uint32_t len, uint32_t *crc);
+int nor_id(uint32_t *id);
+int nor_stat(void);
+#ifdef PAYLOAD_NOR_RW265
+enum nor_probe_framing { NOR_PROBE_DDR, NOR_PROBE_SDR3, NOR_PROBE_SDR4 };
+struct nor_sfdp_sample {
+    uint32_t header[2], burst[2], parameter[2], density, vcr0, jedec;
+    unsigned density_read, qualified;
+};
+int nor_sfdp_probe(enum nor_probe_framing framing, struct nor_sfdp_sample *sample);
+#endif
+#ifndef PAYLOAD_NOR_READONLY
+int nor_program(uint32_t off, const uint8_t *data, uint32_t len);
+int nor_erase(uint32_t unit);
+/* Shared committed whole-unit NOR mutation primitives (patch/revert/flash). */
+int nor_flash_erase(uint32_t unit);
+int nor_flash_program(uint32_t unit, const uint8_t *data, uint32_t len);
+#if PAYLOAD_FLASH_FILE
+void nor_worker_bind(volatile uint32_t *cancel, volatile uint32_t *step_done);
+#endif
+#endif
+/* Only production main provides this hook: pump USB and account a100us spin
+ * slice without entering shell parsing, FatFs, or any NOR operation. */
+void shell_nor_poll(void);
+#ifdef NOR_HOST_TEST
+int nor_hw_read(uint32_t address, uint32_t *value);
+int nor_hw_write(uint32_t address, uint32_t value);
+void nor_hw_pause(void);
+unsigned nor_hw_epoch(void);
+int nor_hw_connected(void);
+#endif
+#endif

@@ -1,0 +1,41 @@
+--- a/ff.c
++++ b/ff.c
+@@ -3868,0 +3869 @@
++					st_32(fs->dirbuf + XDIR_AccTime, tm);	/* Set last access time (spec: must be a valid timestamp) */
+@@ -3935,0 +3937 @@
++				fp->valid_size = ld_64(fs->dirbuf + XDIR_ValidFileSize);
+@@ -4012 +4014 @@
+-	UINT rcnt, cc, csect;
++	UINT rcnt, cc, csect, initialized;
+@@ -4023,0 +4026,9 @@
++		initialized = btr;
++#if FF_FS_EXFAT
++		/* A preallocated file reads as zeros beyond ValidDataLength. All
++		 * sappOS input handles are read-only; writers create/truncate. */
++		if (fs->fs_type == FS_EXFAT && !(fp->flag & FA_WRITE)) {
++			remain = fp->fptr < fp->valid_size ? fp->valid_size - fp->fptr : 0;
++			if (initialized > remain) initialized = (UINT)remain;
++		}
++#endif
+@@ -4048 +4059 @@
+-			cc = btr / SS(fs);					/* When remaining bytes >= sector size, */
++			cc = initialized / SS(fs);					/* When remaining bytes >= sector size, */
+@@ -4082,0 +4094,7 @@
++#if FF_FS_EXFAT
++		if (!initialized) {
++			memset(rbuff, 0, rcnt);
++			continue;
++		}
++		if (rcnt > initialized) rcnt = initialized;
++#endif
+@@ -4262 +4280 @@
+-						st_32(fs->dirbuf + XDIR_AccTime, 0);				/* Invalidate last access time */
++						st_32(fs->dirbuf + XDIR_AccTime, ld_32(fs->dirbuf + XDIR_ModTime));	/* Last access = modified time */
+@@ -5230,0 +5249 @@
++					st_32(fs->dirbuf + XDIR_AccTime, tm);
+--- a/ff.h
++++ b/ff.h
+@@ -234,0 +235,3 @@
++#if FF_FS_EXFAT
++	FSIZE_t	valid_size;	/* Initialized extent of an exFAT file opened for reading */
++#endif
