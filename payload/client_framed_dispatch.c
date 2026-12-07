@@ -15,11 +15,13 @@
 #include <string.h>
 
 const uint8_t *sap1_identity(const char **model,const char **build) {
-    *model=SAPP_BUILD_DISPLAY_MODEL;
+    *model=PAYLOAD_MODEL_NAME;
 #if SAPP_ZR_POWEROFF
-    *build=SAPP_BUILD_BANNER " shutdown-v1";
+    *build="ZR shutdown-v1 / " NAND_BUILD_ID " [" SAPP_BUILD_TAG "]";
+#elif defined(NAND_BUILD_ID)
+    *build=NAND_BUILD_ID " [" SAPP_BUILD_TAG "]";
 #else
-    *build=SAPP_BUILD_BANNER;
+    *build="client-1 [" SAPP_BUILD_TAG "]";
 #endif
     return sapp_wire_policy+8;
 }
@@ -27,19 +29,29 @@ const uint8_t *sap1_identity(const char **model,const char **build) {
 const uint8_t sapp_framed_ops[32] __attribute__((used,section(".client_caps")))={
     [0]=0x1e, [2]=0xff, [3]=0x01,
 #if PAYLOAD_DEV_EXTRACT
-    [4]=0xfc, [5]=0x03,
+    [4]=0xff, [5]=0x03,
 #else
     [4]=0x7c, [5]=0x02,
 #endif
 #if PAYLOAD_DEV_EXTRACT
 #ifndef PAYLOAD_NO_NOR
+    [6]=0x3fu
 #ifdef PAYLOAD_NOR_RW265
-    [6]=0x7f,
-#else
-    [6]=0x3f,
+        | 0x40u
+#endif
+#ifndef PAYLOAD_NOR_READONLY
+        | 0x80u
+#endif
+    ,
+#if !defined(PAYLOAD_NOR_READONLY) || defined(PAYLOAD_SAPPATCH)
+    [7]=0u
+#ifndef PAYLOAD_NOR_READONLY
+        | 0x0fu
 #endif
 #ifdef PAYLOAD_SAPPATCH
-    [7]=0x70,
+        | 0x70u
+#endif
+    ,
 #endif
 #endif
 #ifndef PAYLOAD_NO_NAND
@@ -127,15 +139,20 @@ unsigned sap1_execute(unsigned op,uint8_t *p,unsigned n) {
 #endif
 #if PAYLOAD_FLASH_FILE
         else if (p[0]==SAP1_FLASH_EG || p[0]==SAP1_FLASH_LI ||
-                 p[0]==SAP1_FLASH_CHECK_EG || p[0]==SAP1_FLASH_CHECK_LI) {
+                 p[0]==SAP1_FLASH_CHECK_EG || p[0]==SAP1_FLASH_CHECK_LI ||
+                 p[0]==SAP1_FLASH_FORCE_EG || p[0]==SAP1_FLASH_FORCE_LI) {
             r.mode=p[0]==SAP1_FLASH_EG ? CLIENT_FILE_EG
                  : p[0]==SAP1_FLASH_LI ? CLIENT_FILE_LI
-                 : p[0]==SAP1_FLASH_CHECK_EG ? CLIENT_CHECK_EG : CLIENT_CHECK_LI;
-        } else if (p[0]==SAP1_FLASH_BOTH || p[0]==SAP1_FLASH_CHECK_BOTH) {
+                 : p[0]==SAP1_FLASH_CHECK_EG ? CLIENT_CHECK_EG
+                 : p[0]==SAP1_FLASH_CHECK_LI ? CLIENT_CHECK_LI
+                 : p[0]==SAP1_FLASH_FORCE_EG ? CLIENT_FORCE_EG : CLIENT_FORCE_LI;
+        } else if (p[0]==SAP1_FLASH_BOTH || p[0]==SAP1_FLASH_CHECK_BOTH ||
+                   p[0]==SAP1_FLASH_FORCE_BOTH) {
             if (n<=2 || !p[1] || 2u+p[1]>=n || n-(2u+p[1])>CLIENT_NAME_MAX) return SAP1_BAD_ARGS;
             for (unsigned i=2;i<n;++i) if (!p[i]) return SAP1_BAD_ARGS;
             memcpy(name1,p+2,p[1]); name1[p[1]]=0;
-            r.mode=p[0]==SAP1_FLASH_BOTH ? CLIENT_FILE_BOTH : CLIENT_CHECK_BOTH;
+            r.mode=p[0]==SAP1_FLASH_BOTH ? CLIENT_FILE_BOTH
+                 : p[0]==SAP1_FLASH_CHECK_BOTH ? CLIENT_CHECK_BOTH : CLIENT_FORCE_BOTH;
             r.name=name1;
             r.name2=(char *)p+2+p[1];
             if (!client_package_basename(r.name) || !client_package_basename(r.name2)) return SAP1_BAD_ARGS;
@@ -163,13 +180,16 @@ unsigned sap1_execute(unsigned op,uint8_t *p,unsigned n) {
             r.upload_size=size; r.upload_sha=p+4;
         }
         r.op=CLIENT_PATCH; r.mode=prefix ? CLIENT_UPLOAD : op==SAP1_OP_PATCH_CHECK ? CLIENT_CHECK : CLIENT_APPLY;
+    } else if (op==SAP1_OP_HISTORY) {
+        if (!n) return patch_job_start_history();
+        if (n==1 && p[0]==SAP1_HISTORY_PURGE) return patch_job_start_history_purge();
+        return SAP1_BAD_ARGS;
     } else {
         if (n) return SAP1_BAD_ARGS;
         switch(op) {
         case SAP1_OP_INFO: r.op=CLIENT_INFO; break;
         case SAP1_OP_FLASH: r.op=CLIENT_FLASH; break;
         case SAP1_OP_PATCH_LIST: r.op=CLIENT_PATCH; r.mode=CLIENT_LIST; break;
-        case SAP1_OP_HISTORY: return patch_job_start_history();
         case SAP1_OP_REVERT: r.op=CLIENT_REVERT; break;
         default: return SAP1_UNSUPPORTED;
         }

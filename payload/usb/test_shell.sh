@@ -1,22 +1,22 @@
 #!/bin/sh
-# Synthetic native tests only. No device, USB device, card, or target execution.
+# Synthetic native tests only. No camera, USB device, card, or target execution.
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build-shell/tests build-usb
 extra=-DPAYLOAD_TEXT_SHELL=1
-model=-DPAYLOAD_MODEL_ZR
+model=-DPAYLOAD_MODEL_Z6III
 binary=build-shell/tests/shell
 log=build-shell/offline-test.log
 if [ "${1:-}" = --sap1-dev-tests ]; then
     model='-DPAYLOAD_MODEL_ZR -DPAYLOAD_MILESTONE_N -DPAYLOAD_NAND_HISTORY_QUALIFIED=1'
-    extra='-DPAYLOAD_SAP1=1 -DPAYLOAD_TEXT_SHELL=0 client_framed.c client_framed_dispatch.c client_dev.c nand_history.c history_mixed.c client_flash_file.c client_flash_seq.c -Wl,--wrap=nor_read,--wrap=nor_stream_crc_read'
+    extra='-DPAYLOAD_SAP1=1 -DPAYLOAD_TEXT_SHELL=0 client_framed.c client_framed_dispatch.c client_dev.c nand_history.c history_mixed.c client_flash_file.c client_flash_seq.c -Wl,--wrap=nor_stream_crc_read'
     binary=build-shell/tests/sap1-dev
     log=build-shell/sap1-dev.log
     ${HOST_CC:-cc} -std=gnu11 -O2 -Wall -Wextra -Werror -DUSB_HOST_TEST -DUSB_SHELL -DPAYLOAD_TEXT_SHELL=1 \
         -DPAYLOAD_MILESTONE_N -DPAYLOAD_MODEL_ZR -I. -Ifatfs -include shell_ffconf.h \
         tests/sap1_ftl_media.c client_whiteboard.c -o build-shell/tests/sap1-ftl-media
     build-shell/tests/sap1-ftl-media > build-shell/tests/sap1-ftl-pages.bin
-    PYTHONPATH=tests python3 -c 'import sys; from test_client_surface import patch; sys.stdout.buffer.write(patch())' > build-shell/tests/sap1-scratch.spt
+    PYTHONPATH=tests python3 -c 'import hashlib, struct, sys; from test_sappatch import EG, H, R, UNIT, CRC, id_bytes; from test_client_surface import VENDOR; stock_sha = bytes.fromhex("606d6116dc8e1560fb1608743a18840e0f7ab2617d11bcf02af025405aca1542"); body = R.pack(EG, 1, 12, H.size + R.size, CRC(b"\xff"), CRC(b"!")) + b"!"; hdr = H.pack(b"ZPLUGIN\0", 6, H.size, R.size, 0, 1, EG, 0x1000a, 0, id_bytes("Nikon"), id_bytes("ZR"), 0x5412ca5, H.size, H.size + R.size, H.size + len(body), VENDOR, stock_sha, bytes(32), hashlib.sha256(body).digest()); sys.stdout.buffer.write(hdr + body)' > build-shell/tests/sap1-scratch.spt
 fi
 ${HOST_CC:-cc} -std=gnu11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer \
     -fsanitize=address,undefined -DPAYLOAD_DEV_EXTRACT=1 -DUSB_HOST_TEST -DUSB_SHELL $model -DNVME_HOST_TEST -DNVME_POLL_CAP=256 \

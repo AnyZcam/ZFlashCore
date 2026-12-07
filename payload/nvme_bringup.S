@@ -1,9 +1,7 @@
-/* GENERATED ZR milestone C: 24MHz checked counter; no I-cache enable; four admin commands only. */
 /*
- * m1_nvme_a.S — SAPP payload v3a: CFe-B cold-init transcript replay
+ * z6iii_nvme_a.S — SAPP payload v3a: CFe-B cold-init transcript replay
  *
- * Replays p4's verified stock transcript (.bridge/out/20261104-m1-
- * nvme-transcript.txt) with a table-driven interpreter:
+ * Executes the verified NVMe cold-init sequence with a table-driven interpreter:
  *   P01-P09  card power-on (present-gated GPIO sequence)
  *   L01-L55  port2 link bring-up (clock gates, EXS, DBI, root, ATU)
  *   P10      ~1 s post-link settle
@@ -33,28 +31,28 @@
  * Failure on POLL exhaustion or missing-present -> step_fail(index).
  */
 
-    .set CNTFRQ_VAL, 24000000 /* ZR profile */
+    .set CNTFRQ_VAL,   0x01800000      /* 25,165,824 Hz — loader's own startup value */
     .set LED_ADDR,     0x0d151024
     .set LED_ON,       0x40004000
     .set LED_OFF,      0x40000000
-    .set STACK_TOP, 0x800214000 /* ZR profile */
-    .set SCRATCH, 0x800215000 /* ZR profile */
-    .set VEC_VA, 0x800216000 /* ZR profile */
+    .set STACK_TOP,    0x840214000
+    .set SCRATCH,      0x840215000
+    .set VEC_VA,       0x840216000     /* runtime-filled, 0x800-aligned */
 
     .set TICK_SHORT,   369000
     .set TICK_LONG,    2458000
     .set TICK_SEP,     737000
-    .set TICK_ITCAP, 0x00400000 /* ZR profile */
+    .set TICK_ITCAP,   0x04000000
     .set SPIN_FAST,    0x00400000
     /* bit reporter uses INSTRUCTION-counted spin — immune to counter freeze */
-    .set CAL_ITERS, 65536 /* ZR profile */
-    .set FB_DOT, 590000 /* ZR profile */
-    .set FB_DASH, 2360000 /* ZR profile */
-    .set FB_GAP, 590000 /* ZR profile */
-    .set FB_FRAME, 9440000 /* ZR profile */
-    .set POLL_CAP, 0x00400000 /* ZR profile */
+    .set CAL_ITERS,    0x01000000      /* calibration probe length */
+    .set FB_DOT,       0x02000000      /* frozen-counter fallbacks */
+    .set FB_DASH,      0x0A000000
+    .set FB_GAP,       0x02000000
+    .set FB_FRAME,     0x10000000
+    .set POLL_CAP,     0x04000000      /* instr hang-guard inside polls */
 
-    /* NVMe constants (transcript p4) */
+    /* NVMe controller constants */
     .set NVBAR,        0x600010000     /* endpoint BAR CPU aperture */
     .set AQSQ,         0x80016c000     /* admin SQ qid0 */
     .set AQCQ,         0x80016d000     /* admin CQ qid0 */
@@ -64,16 +62,16 @@
     .set IDBUF_NS,     0x80001da00     /* identify-namespace buffer (spans 2p) */
     .set LOGBUF,       0x800280000     /* write-data page (stock PRP pool) */
     .set RDBUF,        0x800290000     /* read-verify page (MBR dump) */
-    .set QSTATE, 0x800215100 /* ZR profile */
+    .set QSTATE,       0x840215100     /* our SW queue-state block */
     .set TARGET_LBA,   0x40            /* patched after card MBR read */
 
     /* sleep tick constants (25.165824MHz arch counter — loader's CNTFRQ) */
-    .set D1S, 24000000 /* ZR profile */
-    .set D60MS, 1440000 /* ZR profile */
-    .set D20MS, 480000 /* ZR profile */
-    .set D1500MS, 36000000 /* ZR profile */
-    .set D5S, 120000000 /* ZR profile */
-    .set D25S, 600000000 /* ZR profile */
+    .set D1S,          25165824        /* ~1 s */
+    .set D60MS,        1509950
+    .set D20MS,        503317
+    .set D1500MS,      37748736
+    .set D5S,          125829120       /* ~5 s */
+    .set D25S,         629145600       /* ~25 s — CSTS polls (stock: 500*max(TO,1) iters) */
 
 .macro load reg, val
     movz \reg, #((\val) & 0xffff)
@@ -179,43 +177,36 @@ _start:
     msr vbar_el3, x9
     isb
 
-    /* Keep the service M=C=I=0 state. No I-cache enable in ZR C. */
-    load x19, LED_ADDR
-    mov x20, #0                        /* reserved step 0: counter startup */
-    adr x21, transcript
-    mov x22, #0
-    bl led_on
-    /* Stock enable, ZR SRAM 082021dc..08202204; no stock call. */
-    load x9, 0x0d140000
-    load w10, CNTFRQ_VAL
-    str w10, [x9, #0x20]
-    ldr w10, [x9]
-    orr w10, w10, #3
-    str w10, [x9]
-    dsb sy
     load x9, CNTFRQ_VAL
     msr cntfrq_el0, x9
+
+    /* I-cache enable: loader-precedented I=1,C=0,M=0 */
+    dsb sy
+    ic  iallu
+    dsb sy
     isb
-    mrs x10, cntpct_el0
-    load x9, SCRATCH
-    str x10, [x9, #0x78]              /* retained counter startup samples */
-    load w12, 65536
-zr_counter_check:
+    mrs x9, sctlr_el3
+    orr x9, x9, #0x1000
+    msr sctlr_el3, x9
     isb
-    mrs x11, cntpct_el0
-    cmp x11, x10
-    b.hi zr_counter_ready
-    subs w12, w12, #1
-    b.ne zr_counter_check
-    b step_fail                       /* 01 + 00000000, bounded failure */
-zr_counter_ready:
-    str x11, [x9, #0x80]
-    /* One 250ms entry dot and 500ms dark, using the checked counter. */
-    load w0, 6000000
-    bl tick_wait
-    bl led_off
-    load w0, 12000000
-    bl tick_wait
+    isb
+
+    load x19, LED_ADDR
+    mov x20, #0                        /* record index = step number */
+    adr x21, transcript                /* record cursor */
+    mov x22, #0                        /* saved read */
+
+    /* entry marker: 8 rapid flickers (instruction-counted, unmistakable
+       vs the stock prelude's slow pulses and vs verdict patterns) */
+    mov w25, #8
+1:  bl  led_on
+    load w10, SPIN_FAST
+    bl  spin
+    bl  led_off
+    load w10, SPIN_FAST
+    bl  spin
+    subs w25, w25, #1
+    b.ne 1b
 
 interp:
     ldr w8, [x21]                      /* op */
@@ -269,10 +260,6 @@ op_poll:
     b.eq op_done_ret
     mrs x10, cntpct_el0
     sub x10, x10, x27
-    ubfx x17, x10, #23, #1          /* ~350ms half-period at 24MHz */
-    lsl w17, w17, #14
-    orr w17, w17, #0x40000000
-    str w17, [x19]
     cmp x10, x26
     b.hs step_fail
     subs x9, x9, #1
@@ -447,13 +434,10 @@ tick_wait:
     b.hs 2f
     subs w12, w12, #1
     b.ne 1b
-    b step_fail
 2:  ret
 
 spin:
-    sub w10, w10, #1
-1:  sub w10, w10, #1
-    cmn w10, #1
+1:  subs w10, w10, #1
     b.ne 1b
     ret
 
@@ -681,7 +665,9 @@ rt_hdr_logbuf:
     str w10, [x9, #0x20]
     mrs x10, cntpct_el0
     str x10, [x9, #0x28]               /* t0 */
-    isb                              /* startup progress already verified */
+    load w10, 0x01000000               /* ~16.7M iters between samples */
+1:  subs w10, w10, #1
+    b.ne 1b
     mrs x10, cntpct_el0
     str x10, [x9, #0x30]               /* t1 — delta answers frozen-vs-rate */
     mov w10, #3
@@ -708,7 +694,6 @@ rt_run_cmds:
     cmp x26, #3                        /* after identify-NS: qualify + log fields */
     b.ne 2f
     bl  rt_qual_ns
-    b   c_entry                     /* C payload handoff: no raw write commands */
 2:  cmp x26, #7                        /* after READ: verify MBR + log fields */
     b.ne 4f
     bl  rt_verify_read
@@ -875,7 +860,7 @@ submit:
     add x22, x9, #0x10
     ldr w18, [x22, w0, uxtw #2]        /* old_phase */
     mrs x23, cntpct_el0
-    load x24, 240000000                /* 10s CQ deadline @24MHz */
+    load x24, 251658240                /* ~10s CQ deadline @25.2MHz (stock: 5000 units) */
     load x25, POLL_CAP
 5:  ldrh w10, [x15, #0xe]
     and w10, w10, #1
@@ -883,10 +868,6 @@ submit:
     b.ne 6f                            /* fresh */
     mrs x10, cntpct_el0
     sub x10, x10, x23
-    ubfx x17, x10, #23, #1          /* ~350ms half-period at 24MHz */
-    lsl w17, w17, #14
-    orr w17, w17, #0x40000000
-    str w17, [x19]
     cmp x10, x24
     b.hs 8f
     subs x25, x25, #1
@@ -961,6 +942,29 @@ cmdtab:
     /* A06 identify namespace1: op6, nsid1 */
     .word 0,6,1, 0,0,0
     .quad IDBUF_NS, 0x80001e000
+    /* W01 write logbuf page (8 blocks) to TARGET_LBA: op1, nsid1,
+       cdw10/11=SLBA, cdw12=NLB-1 */
+    .word 1,1,1, TARGET_LBA,0,7
+    .quad LOGBUF, 0
+    /* W02 write identify-NS page (8 blocks) verbatim to TARGET_LBA+8;
+       IDBUF_NS is mid-page (0xda00): PRP2 covers the page crossing,
+       same as the identify-NS command's PRP pair */
+    .word 1,1,1, TARGET_LBA+8,0,7
+    .quad IDBUF_NS, 0x80001e000
+    /* W03 flush: op0, nsid1 — covers both writes */
+    .word 1,0,1, 0,0,0
+    .quad 0,0
+    /* R01 read 8 blocks at LBA0 (MBR) into RDBUF: op2, nsid1 — read-path
+       proof; rt_verify_read checks the 0xaa55 sig */
+    .word 1,2,1, 0,0,7
+    .quad RDBUF, 0
+    /* W04 write final LOGBUF snapshot (full trace + read-verify fields)
+       to TARGET_LBA+16 */
+    .word 1,1,1, TARGET_LBA+16,0,7
+    .quad LOGBUF, 0
+    /* W05 flush: persists the final record */
+    .word 1,0,1, 0,0,0
+    .quad 0,0
     .word 0xff
 
 /* ================= call dispatch table ================= */
@@ -999,7 +1003,3 @@ exc_handler:
     mov  w10, w16
     bl   spin
     b    2b
-
-#ifdef USB_SHELL
-.globl exc_handler
-#endif

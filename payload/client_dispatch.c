@@ -1,6 +1,6 @@
 #include "whiteboard.h"
 #include "build_version.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "client_dispatch.h"
 #include "client_card.h"
 #include "shell.h"
@@ -21,15 +21,19 @@ const unsigned char sapp_wire_policy[12] __attribute__((used,section(".client_ca
 #include "client_framed.h"
 unsigned client_execute(const struct client_request *r,int card_ready,unsigned skip_lf) {
     if (r->op==CLIENT_VER) {
-        shell_out(SAPP_BUILD_PRODUCT " version=" SAPP_BUILD_VERSION " model=" SAPP_BUILD_DISPLAY_MODEL);
-        shell_out(sap1_link() ? " protocol=SAP1 dev_extract=" : " protocol=text/1 dev_extract=");
+        shell_out("sappOS model=" PAYLOAD_MODEL_NAME); shell_out(sap1_link() ? " protocol=SAP1 dev_extract=" : " protocol=text/1 dev_extract=");
         shell_hex8(sapp_wire_policy[8]);
         shell_out(PAYLOAD_TEXT_SHELL ? " text_shell=1 ops=" : " text_shell=0 ops=");
         for (unsigned i=0;i<sizeof client_ops/sizeof *client_ops;++i) {
             if (i) shell_out(",");
             shell_out(client_ops[i].name);
         }
-        shell_out(" build=" SAPP_BUILD_BANNER " inputs=" SAPP_BUILD_INPUTS_SHORT
+#ifdef PAYLOAD_MILESTONE_N
+        shell_out(" build=" NAND_BUILD_ID);
+#else
+        shell_out(" build=client-1");
+#endif
+        shell_out(" git=" SAPP_BUILD_GIT_SHORT " inputs=" SAPP_BUILD_INPUTS_SHORT
                   " utc=" SAPP_BUILD_UTC_STR);
         shell_out(SAPP_BUILD_DIRTY ? " dirty=1" : " dirty=0");
         if (r->name) { shell_out(" nonce="); shell_out(r->name); }
@@ -37,7 +41,7 @@ unsigned client_execute(const struct client_request *r,int card_ready,unsigned s
     }
     if (r->op==CLIENT_INFO) {
         const struct info_common *i=&whiteboard_get()->info;
-        shell_out("model=" SAPP_BUILD_DISPLAY_MODEL " fw_stock=");
+        shell_out("model=" PAYLOAD_MODEL_NAME " fw_stock=");
         shell_out(i->stale&1 ? "stale" : i->known&1 ? i->fw : "unknown");
         shell_out(!(i->known&4) ? " card=unknown" : i->card==4 ? " card=mounted" : " card=unavailable");
 #ifdef PAYLOAD_MILESTONE_N
@@ -56,10 +60,13 @@ unsigned client_execute(const struct client_request *r,int card_ready,unsigned s
         }
 #endif
 #if PAYLOAD_FLASH_FILE
-        if (r->mode==CLIENT_FILE_EG || r->mode==CLIENT_FILE_LI || r->mode==CLIENT_FILE_BOTH) {
+        if (r->mode==CLIENT_FILE_EG || r->mode==CLIENT_FILE_LI || r->mode==CLIENT_FILE_BOTH ||
+            r->mode==CLIENT_FORCE_EG || r->mode==CLIENT_FORCE_LI || r->mode==CLIENT_FORCE_BOTH) {
             if (!card_ready) { shell_out("ERR card\r\n"); return SAP1_UNAVAILABLE; }
-            unsigned which=r->mode==CLIENT_FILE_BOTH ? 3 : r->mode==CLIENT_FILE_EG ? 1 : 2;
-            return patch_job_start_flash_file(which,r->name,r->name2,skip_lf);
+            unsigned force=(r->mode==CLIENT_FORCE_EG || r->mode==CLIENT_FORCE_LI || r->mode==CLIENT_FORCE_BOTH);
+            unsigned which=(r->mode==CLIENT_FILE_BOTH || r->mode==CLIENT_FORCE_BOTH) ? 3u
+                         : (r->mode==CLIENT_FILE_EG || r->mode==CLIENT_FORCE_EG) ? 1u : 2u;
+            return patch_job_start_flash_file(which,r->name,r->name2,force,skip_lf);
         }
         if (r->mode==CLIENT_CHECK_EG || r->mode==CLIENT_CHECK_LI || r->mode==CLIENT_CHECK_BOTH) {
             if (!card_ready) { shell_out("ERR card\r\n"); return SAP1_UNAVAILABLE; }
@@ -67,7 +74,7 @@ unsigned client_execute(const struct client_request *r,int card_ready,unsigned s
             return patch_job_check_flash_file(which,r->name,r->name2);
         }
 #endif
-#if defined(PAYLOAD_MODEL_ZR)
+#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
         if (r->mode==CLIENT_CHECK) {
             if (!card_ready) { shell_out("ERR card\r\n"); return SAP1_UNAVAILABLE; }
             client_card_verify_package(r->name); return SAP1_OK;
@@ -138,7 +145,7 @@ void client_boot_identity(int fs_result) {
     struct info_common *i=&whiteboard_writer()->info;
     char fw[16];
     if (client_firmware(fw)) { memcpy(i->fw,fw,sizeof i->fw); i->known|=1; }
-    i->card=!nvme_is_ready() ? 2 : fs_result ? 3 : 4;
+    i->card=!blk_is_ready() ? 2 : fs_result ? 3 : 4;
     i->known|=4;
 #ifdef PAYLOAD_MILESTONE_N
     if (nf_diag.magic) { i->nf=nf_diag.state; i->nf_reason=nf_diag.reason; i->known|=8; }

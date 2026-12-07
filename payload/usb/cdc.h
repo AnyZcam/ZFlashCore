@@ -1,5 +1,5 @@
-#ifndef ZFLASH_CDC_H
-#define ZFLASH_CDC_H
+#ifndef Z6III_CDC_H
+#define Z6III_CDC_H
 #include "../model_profile.h"
 #include <stdint.h>
 #include <stddef.h>

@@ -44,7 +44,7 @@ enum phase {
 #if PAYLOAD_FLASH_SCRATCH_TRIAL
     WAIT_TOKEN,
 #endif
-    BEGIN_TX, WRITE_PHASE, VERIFY_PHASE, FINALIZE, REPORT_HISTORY
+    BEGIN_TX, WRITE_PHASE, VERIFY_PHASE, FINALIZE, REPORT_HISTORY, PURGE_HISTORY
 };
 #ifdef PAYLOAD_MILESTONE_N
 enum nor_write_state { NW_IDLE = 0, NW_READING = 1, NW_WRITING = 2 };
@@ -813,6 +813,19 @@ static void finish(int e) {
         flash_file_finalize_legs(&j.ff,e);
         const struct published_whiteboard *w=whiteboard_get();
         if (e) {
+            int check_emitted = !j.ff.force && j.ff.phase==FF_SCAN &&
+                ((j.ff.check_ready[FLASH_FILE_EG]==2 && j.ff.check_status[FLASH_FILE_EG]!=FF_CHK_VALID) ||
+                 (j.ff.check_ready[FLASH_FILE_LI]==2 && j.ff.check_status[FLASH_FILE_LI]!=FF_CHK_VALID));
+            if (!check_emitted) {
+                const char *stage = j.ff.phase==FF_PURGE ? "purge"
+                                  : (!j.ff.force && j.ff.phase==FF_SCAN) ? "verify"
+                                  : "flash";
+                shell_out("FLASH stage=");
+                shell_out(stage);
+                shell_out(" status=error detail=");
+                shell_out(patch_error_name(e));
+                shell_out("\r\n");
+            }
             shell_out("ERR FLASH FILE ");
             shell_out(patch_error_name(e));
             field(" changed_possible=",w->flash.touched);
@@ -1024,7 +1037,50 @@ unsigned patch_job_start_flash(const char *name,unsigned li,uint32_t target_crc,
 }
 #endif
 #if PAYLOAD_FLASH_FILE
-unsigned patch_job_start_flash_file(unsigned which,const char *name,const char *name2,unsigned skip_lf) {
+static void print_dec(uint64_t v) {
+    char buf[21], *p=buf+sizeof buf-1;
+    *p=0;
+    do { *--p=(char)('0'+v%10u); v/=10u; } while (v);
+    shell_out(p);
+}
+static void emit_flash_check_line(const char *name, enum flash_file_check_status st,
+                                  const struct flash_file_info *info) {
+    shell_out("check "); shell_out(name);
+    if (st==FF_CHK_VALID && info) {
+        shell_out(" valid form=");
+        shell_out(info->form==FLASH_FILE_MEMBER ? "member" : "raw");
+        shell_out(" bytes="); print_dec(info->payload_bytes);
+        shell_out(" units="); print_dec(info->units);
+        shell_out(info->form==FLASH_FILE_MEMBER ? " trailer=ok" : " trailer=none");
+        field(" crc32=",info->payload_crc32);
+        shell_out("\r\n");
+    } else {
+        shell_out(" invalid ");
+        shell_out(flash_file_check_reason(st));
+        shell_out("\r\n");
+    }
+}
+static void flush_flash_check_reports(struct flash_file *f) {
+    if (f->force) return;
+    static const enum flash_file_source order[FLASH_FILE_SOURCES] = { FLASH_FILE_EG, FLASH_FILE_LI };
+    for (unsigned k = 0; k < FLASH_FILE_SOURCES; ++k) {
+        enum flash_file_source role = order[k];
+        if (f->check_ready[role] == 1) {
+            f->check_ready[role] = 2;
+            emit_flash_check_line(f->names[role],
+                (enum flash_file_check_status)f->check_status[role],
+                &f->plan.info[role]);
+        }
+    }
+}
+static void announce_flash_verify_start(struct flash_file *f, enum flash_file_source role) {
+    if (f->force || f->verify_started[role] || !f->names[role][0]) return;
+    f->verify_started[role] = 1;
+    shell_out("FLASH stage=verify input=");
+    shell_out(f->names[role]);
+    shell_out(" status=start\r\n");
+}
+unsigned patch_job_start_flash_file(unsigned which,const char *name,const char *name2,unsigned force,unsigned skip_lf) {
     if (which<FF_WHICH_EG || which>FF_WHICH_BOTH || !name || !client_package_basename(name))
         return SAP1_BAD_ARGS;
     if (which==FF_WHICH_BOTH && (!name2 || !client_package_basename(name2)))
@@ -1036,17 +1092,42 @@ unsigned patch_job_start_flash_file(unsigned which,const char *name,const char *
     whiteboard_begin(SAP1_OP_FLASH,cdc_generation());
     memset(&j,0,sizeof j); job_active=1; j.flash=2;
     j.skip_lf=skip_lf; j.generation=cdc_generation(); j.phase=VALIDATE;
-    j.ff.which=(uint8_t)which; j.ff.phase=FF_SCAN;
+    j.ff.which=(uint8_t)which; j.ff.phase=FF_SCAN; j.ff.force=(uint8_t)(force != 0);
+    if (which & FF_WHICH_EG) {
+        unsigned k=0;
+        do { j.ff.names[FLASH_FILE_EG][k]=name[k]; } while (name[k++]);
+    }
+    if (which & FF_WHICH_LI) {
+        const char *ln = which==FF_WHICH_BOTH ? name2 : name;
+        unsigned k=0;
+        do { j.ff.names[FLASH_FILE_LI][k]=ln[k]; } while (ln[k++]);
+    }
     struct published_whiteboard *w=whiteboard_writer();
     w->flash.kind=(uint8_t)(2u+which);
+    w->flash.flags=force ? SAP1_FLASH_FLAG_FORCE : 0u;
     w->job.done=0; w->job.total=0;
     if (whiteboard_cancelled() || !session()) { finish(PATCH_CANCELLED); return SAP1_CANCELLED; }
-    if (f_open(&j.card[0],path,FA_READ)!=FR_OK) { finish(PATCH_IO); return SAP1_ENGINE_ERROR; }
+    if (f_open(&j.card[0],path,FA_READ)!=FR_OK) {
+        if (!force) {
+            enum flash_file_source r0 = (which & FF_WHICH_EG) ? FLASH_FILE_EG : FLASH_FILE_LI;
+            shell_out("check "); shell_out(name); shell_out(" invalid open\r\n");
+            j.ff.check_status[r0] = FF_CHK_IO;
+            j.ff.check_ready[r0] = 2;
+        }
+        finish(PATCH_IO); return SAP1_ENGINE_ERROR;
+    }
     j.opened=1;
     if (which==FF_WHICH_BOTH) {
         i=0;
         do { path[3+i]=name2[i]; } while (name2[i++]);
-        if (f_open(&j.card[1],path,FA_READ)!=FR_OK) { finish(PATCH_IO); return SAP1_ENGINE_ERROR; }
+        if (f_open(&j.card[1],path,FA_READ)!=FR_OK) {
+            if (!force) {
+                shell_out("check "); shell_out(name2); shell_out(" invalid open\r\n");
+                j.ff.check_status[FLASH_FILE_LI] = FF_CHK_IO;
+                j.ff.check_ready[FLASH_FILE_LI] = 2;
+            }
+            finish(PATCH_IO); return SAP1_ENGINE_ERROR;
+        }
         j.opened=2;
     }
     client_card_read_reset();
@@ -1054,12 +1135,6 @@ unsigned patch_job_start_flash_file(unsigned which,const char *name,const char *
     if (which==FF_WHICH_BOTH)
         j.file=(struct patch_reader){&j.card[1],client_card_read_at,f_size(&j.card[1])};
     return SAP1_OK;
-}
-static void print_dec(uint64_t v) {
-    char buf[21], *p=buf+sizeof buf-1;
-    *p=0;
-    do { *--p=(char)('0'+v%10u); v/=10u; } while (v);
-    shell_out(p);
 }
 static int check_flash_poll(void *ctx) {
     uint32_t gen=*(const uint32_t *)ctx;
@@ -1070,9 +1145,8 @@ static int check_one_flash_file(enum flash_file_source role,const char *name) {
     char path[CLIENT_NAME_MAX+4]="0:/";
     unsigned i=0;
     do { path[3+i]=name[i]; } while (name[i++]);
-    shell_out("check "); shell_out(name);
     if (f_open(&j.card[0],path,FA_READ)!=FR_OK) {
-        shell_out(" invalid open\r\n");
+        shell_out("check "); shell_out(name); shell_out(" invalid open\r\n");
         return 0;
     }
     client_card_read_reset();
@@ -1082,20 +1156,8 @@ static int check_one_flash_file(enum flash_file_source role,const char *name) {
     enum flash_file_check_status st=flash_file_check(role,&file,nor_upload_buffer,NOR_UNIT,
                                                      check_flash_poll,&gen,&rep);
     if (f_close(&j.card[0])!=FR_OK && st==FF_CHK_VALID) st=FF_CHK_IO;
-    if (st==FF_CHK_VALID) {
-        shell_out(" valid form=");
-        shell_out(rep.info.form==FLASH_FILE_MEMBER ? "member" : "raw");
-        shell_out(" bytes="); print_dec(rep.info.payload_bytes);
-        shell_out(" units="); print_dec(rep.info.units);
-        shell_out(rep.info.form==FLASH_FILE_MEMBER ? " trailer=ok" : " trailer=none");
-        field(" crc32=",rep.info.payload_crc32);
-        shell_out("\r\n");
-        return 1;
-    }
-    shell_out(" invalid ");
-    shell_out(flash_file_check_reason(st));
-    shell_out("\r\n");
-    return 0;
+    emit_flash_check_line(name,st,&rep.info);
+    return st==FF_CHK_VALID;
 }
 unsigned patch_job_check_flash_file(unsigned which,const char *name,const char *name2) {
     if (which<FF_WHICH_EG || which>FF_WHICH_BOTH || !name || !client_package_basename(name))
@@ -1420,7 +1482,8 @@ static int write_target(const struct patch_region *r,uint32_t index,const uint8_
         return nand_nisi_write_batch(index,r->length/r->unit,mapped ? data : NULL,0) ? PATCH_IO : PATCH_OK;
     }
     uint32_t u=r->base/NOR_UNIT+index;
-    if (!mapped || r->unit!=NOR_UNIT || r->base%NOR_UNIT || u>=NOR_BOUND/NOR_UNIT)
+    if (!mapped || r->unit!=NOR_UNIT || r->base%NOR_UNIT ||
+        u<NOR_BOOT_END/NOR_UNIT || u>=NOR_EG_END/NOR_UNIT)
         return PATCH_TARGET;
     j.current=u;
     if (nor_flash_erase(u)) return PATCH_IO;
@@ -1580,7 +1643,8 @@ static int region_geometry_ok(const struct patch_region *r) {
         return !r->base && r->unit == HISTORY_PAGE &&
                !(r->length % HISTORY_PAGE) && r->length / HISTORY_PAGE <= HISTORY_FIRST;
     return r->unit == NOR_UNIT && !(r->base % NOR_UNIT) &&
-           r->base <= NOR_BOUND && r->length <= NOR_BOUND - r->base;
+           r->base >= NOR_BOOT_END && r->base <= NOR_EG_END &&
+           r->length <= NOR_EG_END - r->base;
 }
 static int unified_metadata_gate(void) {
     struct mixed_store *s = &j.mixed;
@@ -2683,6 +2747,72 @@ static int unified_finish(void) {
     finish(PATCH_OK); return PATCH_OK;
 }
 
+#if PAYLOAD_SAP1 || PAYLOAD_FLASH_FILE
+static int history_purge_all(uint32_t *discarded_out) {
+    if (!SAPP_HISTORY_MUTATION) return PATCH_UNAVAILABLE;
+    if (nand_ftl_patch_open(HISTORY_END)) return PATCH_IO;
+    uint32_t total = 0, last_nonroot = UINT32_MAX;
+    unsigned root_a = 0, root_b = 0;
+    for (uint32_t lpn = HISTORY_FIRST; lpn < HISTORY_END; ++lpn) {
+        if (!(lpn & 511u)) {
+            patch_control_point();
+            if (whiteboard_cancelled()) return PATCH_CANCELLED;
+        }
+        unsigned mapped = 0;
+        if (nand_history_read(NULL, lpn, NULL, &mapped)) return PATCH_IO;
+        if (!mapped) continue;
+        ++total;
+        if (lpn == HISTORY_FIRST) root_a = 1u;
+        else if (lpn == HISTORY_END - 1u) root_b = 1u;
+        else last_nonroot = lpn;
+    }
+    if (discarded_out) *discarded_out = total;
+    struct patch_whiteboard *wb = &whiteboard_writer()->job;
+    wb->step_done = 0;
+    wb->step_total = total;
+    if (!total) {
+        archive_state(WB_EMPTY, 0);
+        return PATCH_OK;
+    }
+    unsigned did_defer = 0;
+    if (last_nonroot != UINT32_MAX) {
+        for (uint32_t lpn = HISTORY_FIRST + 1u; lpn <= last_nonroot; ++lpn) {
+            if (!(lpn & 511u)) patch_control_point();
+            if (whiteboard_cancelled()) {
+                if (did_defer) (void)nand_history_mount(NULL);
+                return PATCH_CANCELLED;
+            }
+            unsigned mapped = 0;
+            if (nand_history_read(NULL, lpn, NULL, &mapped)) {
+                if (did_defer) (void)nand_history_mount(NULL);
+                return PATCH_IO;
+            }
+            if (!mapped) continue;
+            unsigned flush = (lpn == last_nonroot) ? 1u : 0u;
+            if (nand_history_write_batch(NULL, lpn, NULL, flush)) {
+                if (did_defer) (void)nand_history_mount(NULL);
+                return PATCH_IO;
+            }
+            ++wb->step_done;
+            did_defer = !flush;
+        }
+    }
+    if (whiteboard_cancelled()) return PATCH_CANCELLED;
+    if (root_b) {
+        if (nand_history_write(NULL, HISTORY_END - 1u, NULL)) return PATCH_IO;
+        ++wb->step_done;
+    }
+    if (root_a) {
+        if (nand_history_write(NULL, HISTORY_FIRST, NULL)) return PATCH_IO;
+        ++wb->step_done;
+    }
+    uint32_t rem = nand_history_mapped();
+    if (rem == UINT32_MAX) return PATCH_IO;
+    if (rem) { archive_state(WB_ORPHAN, 0); return PATCH_STATE; }
+    archive_state(WB_EMPTY, 0);
+    return PATCH_OK;
+}
+#endif
 #endif
 
 void patch_job_progress(void) { patch_job_query(whiteboard_get()->job.durable_direction,0); }
@@ -2704,6 +2834,23 @@ unsigned patch_job_start_history(void) {
     }
 #endif
     shell_out("HISTORY state=unavailable revertable=no\r\n");
+    return SAP1_UNAVAILABLE;
+}
+unsigned patch_job_start_history_purge(void) {
+#ifdef PAYLOAD_MILESTONE_N
+    if (SAPP_HISTORY_MUTATION && !whiteboard_mount_unavailable()) {
+        memset(&j,0,sizeof j);
+        j.check=PATCH_INSTALL;
+        j.confirmed=1;
+        j.phase=PURGE_HISTORY;
+        j.member=j.current=j.last_verified=FIRST_NONE;
+        job_active=1;
+        whiteboard_begin(SAP1_OP_HISTORY,cdc_generation());
+        whiteboard_writer()->job.activity=WB_CLEANUP;
+        return SAP1_ASYNC;
+    }
+#endif
+    shell_out("HISTORY state=unavailable\r\n");
     return SAP1_UNAVAILABLE;
 }
 #endif
@@ -2759,6 +2906,22 @@ static void history_step(void) {
         shell_out(m->units && outstanding && bundle_revert_supported(r) ? " revertable=yes\r\n" : " revertable=no\r\n");
         j.unit_index=end;
         if (++j.member<r->id.members) return;
+    }
+    whiteboard_end(e==PATCH_CANCELLED ? WB_CANCELLED : e ? WB_ERROR : WB_SUCCESS,e);
+    j.phase=OFF;
+    job_active=0;
+}
+static void history_purge_step(void) {
+    uint32_t discarded=0;
+    int e=history_purge_all(&discarded);
+    if (!e) {
+        shell_out("HISTORY state=empty purged=1");
+        field(" discarded=",discarded);
+        shell_out("\r\n");
+    } else {
+        shell_out("ERR HISTORY purge error=");
+        shell_out(patch_error_name(e));
+        shell_out("\r\n");
     }
     whiteboard_end(e==PATCH_CANCELLED ? WB_CANCELLED : e ? WB_ERROR : WB_SUCCESS,e);
     j.phase=OFF;
@@ -2895,6 +3058,7 @@ unsigned patch_job_step(char *out, unsigned cap) {
     struct patch_whiteboard *w=&whiteboard_writer()->job;
 #if PAYLOAD_SAP1 && defined(PAYLOAD_MILESTONE_N)
     if (j.phase==REPORT_HISTORY) { history_step(); return 0; }
+    if (j.phase==PURGE_HISTORY) { history_purge_step(); return 0; }
 #endif
 #if PAYLOAD_FLASH_SCRATCH_TRIAL
     if (j.flash==1) {
@@ -2931,7 +3095,32 @@ unsigned patch_job_step(char *out, unsigned cap) {
 #if PAYLOAD_FLASH_FILE
     if (j.flash==2) {
         if (!j.confirmed && !session()) e=PATCH_CANCELLED;
-        else {
+        else if (j.ff.phase==FF_PURGE) {
+            patch_control_point();
+            if (whiteboard_cancelled()) e=PATCH_CANCELLED;
+            else {
+                uint32_t saved_done=w->done, saved_total=w->total, discarded=0;
+                w->activity=WB_CLEANUP;
+                w->step_done=0;
+                w->step_total=0;
+#ifdef PAYLOAD_MILESTONE_N
+                if (SAPP_HISTORY_MUTATION && !whiteboard_mount_unavailable() && patch_history_occupied())
+                    e=history_purge_all(&discarded);
+#endif
+                w->done=saved_done;
+                w->total=saved_total;
+                if (!e) {
+                    shell_out("FLASH stage=purge status=done");
+                    field(" discarded=",discarded);
+                    shell_out("\r\n");
+                    if (discarded) {
+                        field("FLASH history_purged=",discarded);
+                        shell_out("\r\n");
+                    }
+                    finish(PATCH_OK); return 0;
+                }
+            }
+        } else {
             struct flash_file *f=&j.ff;
             patch_control_point();
             if ((!f->parallel_active && whiteboard_cancelled()) || (!j.confirmed && !session())) e=PATCH_CANCELLED;
@@ -2943,6 +3132,11 @@ unsigned patch_job_step(char *out, unsigned cap) {
                 uint8_t *work=j.page;
                 if (f->phase==FF_SCAN) { work=nor_upload_buffer; cap=NOR_UNIT; }
                 e=flash_file_step(f,eg,li,nor_upload_buffer,work,cap);
+                if (!f->force) {
+                    flush_flash_check_reports(f);
+                    if (!e && f->plan_started && f->phase==FF_SCAN)
+                        announce_flash_verify_start(f, f->plan.current);
+                }
             }
             if (!e && !j.confirmed && (f->phase==FF_EXEC_LI || f->phase==FF_EXEC_EG || f->phase==FF_EXEC_BOTH)) {
                 j.confirmed=1;
@@ -2965,7 +3159,21 @@ unsigned patch_job_step(char *out, unsigned cap) {
                 }
                 shell_out("\r\n");
             }
-            if (!e && f->phase==FF_DONE) { finish(PATCH_OK); return 0; }
+            if (!e && f->phase==FF_DONE) {
+                shell_out("FLASH stage=flash status=done");
+                field(" verified=",w->done);
+                field(" failures=",whiteboard_get()->flash.failures);
+                shell_out("\r\n");
+                if (f->force) {
+                    finish(PATCH_OK); return 0;
+                }
+                f->phase=FF_PURGE;
+                w->activity=WB_CLEANUP;
+                w->step_done=0;
+                w->step_total=0;
+                shell_out("FLASH stage=purge status=start\r\n");
+                return 0;
+            }
         }
         if (e) finish(e);
         return 0;

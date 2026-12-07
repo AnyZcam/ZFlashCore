@@ -365,11 +365,11 @@ static FTL_U unsigned span_all_ff(const uint64_t *m256, const uint64_t m3[3]) {
 static FTL_U NOINL unsigned read_phys_fast(struct nand_ftl *f, uint32_t row) {
     uint32_t chain[2] = { UINT32_MAX, UINT32_MAX };
     struct nand_record rec = { 0 };
+    nd.measured &= ~NM_META;
     uint64_t win = icache_window_open();
     (void)nand_capture(row, nd_observation, nd_observation + 2048u, chain, &rec);
     unsigned code = rec.flags >> NP_REASON_SHIFT;
     f->read_code = code; f->read_status = rec.status; f->read_crc = rec.crc;
-    nd.page.flags = rec.flags;
     unsigned measured = (rec.flags & (NP_OBSERVED | NP_GUARD)) == (NP_OBSERVED | NP_GUARD) &&
                         rec.status != UINT32_MAX;
     if (!measured) { icache_window_close(win); return code ? code : ND_EXTENT; }
@@ -1057,7 +1057,7 @@ static FTL_U unsigned exec_one_step(struct nand_ftl *f) {
             return ND_COMMAND;
         rc = read_phys(f, row);
         uint64_t win = icache_window_open();
-        int bad = rc || !(nd.page.flags & NP_VALID) || memcmp(nd_observation, f->page_buf, NAND_SPAN) != 0;
+        int bad = rc || f->read_code != ND_OK || memcmp(nd_observation, f->page_buf, NAND_SPAN) != 0;
         icache_window_close(win);
         if (bad) return rc ? rc : ND_HASH;
     }
@@ -1269,7 +1269,7 @@ FTL_C void nand_ftl_media_changed(unsigned cause) {
         f->mapped_pages=f->history_mapped=UINT32_MAX;
     }
     whiteboard_mount(WB_INVALID,cause,0);
-    if (cause!=3 || !shell_patch_committed()) whiteboard_writer()->job.archive=WB_UNSEEN;
+    if (cause==2 || (cause==3 && !shell_patch_committed())) whiteboard_writer()->job.archive=WB_UNSEEN;
 }
 FTL_C void nand_ftl_invalidate(void) {
     struct nand_ftl *f=ftl_live();

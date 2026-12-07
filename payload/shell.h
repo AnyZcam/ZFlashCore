@@ -1,5 +1,5 @@
-#ifndef ZFLASH_SHELL_H
-#define ZFLASH_SHELL_H
+#ifndef Z6III_SHELL_H
+#define Z6III_SHELL_H
 #include <stdint.h>
 #include "model_profile.h"
 /* RAM ABI v1, all little-endian u32; ticks are explicit spin accounting, not

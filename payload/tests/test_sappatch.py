@@ -1,4 +1,4 @@
-"""Offline wire and shell job tests. No device handles or device records required."""
+"""Offline wire and shell job tests. No device handles or camera records required."""
 
 import ctypes as C
 import hashlib
@@ -46,7 +46,7 @@ class PatchRegion(C.Structure):
 def package(base, changes, region=SCRATCH, model="ZR", vendor="Nikon",
             fw=FW, pkg=None):
     if isinstance(model, int):
-        model = {1: "ZR", 2: "OTHER", 3: "OTHER", 4: "Zf", 5: "OTHER"}[model]
+        model = {1: "ZR", 2: "Z8", 3: "Z6III", 4: "Zf", 5: "Z5II", 6: "Z50II", 7: "Z9"}[model]
     records = bytearray()
     literals = bytearray()
     result = bytearray(base)
@@ -188,7 +188,7 @@ class Fixture(unittest.TestCase):
         base = self.memory(1, UNIT)
         p = package(base, [(8, b"AB"), (25, b"CD")])
         self.start(p, check=True)
-        self.assertIn("unit=0x00000375", self.finish())
+        self.assertIn("unit=0x0000000f", self.finish())
         noop = package(base, [])
         self.start(noop)
         self.assertIn("no changes", self.finish())
@@ -220,12 +220,11 @@ class Fixture(unittest.TestCase):
         self.assertEqual((self.count("writes"), self.count("erases")), (0, 0))
 
     def test_production_marker_single_read_and_usb_drop(self):
-        marker = (P.parent / "host/patches/zr-marker-885.zplugin").read_bytes()
-        self.set_counter("use_catalog", 1)
+        base = self.memory(1, UNIT)
+        marker = package(base, [(12, b"MARK")], SCRATCH)
         self.set_counter("disconnect_at_read", 2)
         self.start(marker, check=True)
         report = self.finish()
-        base = self.memory(1, UNIT)
         _, n, at, data_at, _, _ = R.unpack_from(marker, H.size)
         result = base[:at] + marker[data_at:data_at+n] + base[at+n:]
         self.assertIn(f"current_crc32={zlib.crc32(base):08x} expected_unit_sha256={SHA(result).hex()}", report)
@@ -464,9 +463,8 @@ class Fixture(unittest.TestCase):
     def test_histtrial_marker_never_reads_eg(self):
         self.dll = self.nor_only
         self.dll.fixture_reset()
-        self.set_counter("use_catalog", 1)
-        marker = (P.parent / "host/patches/zr-marker-885.zplugin").read_bytes()
         stock = self.memory(1, UNIT)
+        marker = package(stock, [(12, b"MARK")], SCRATCH)
         self.start(marker, nand=2)
         for _ in range(10):
             self.step()
@@ -802,8 +800,6 @@ class Fixture(unittest.TestCase):
                  bytes.fromhex("606d6116dc8e1560fb1608743a18840e0f7ab2617d11bcf02af025405aca1542")),
             NISI: (0x0, 0x1A1C000, 0x800,
                    bytes.fromhex("45e3ff244a8c70357c08c9ca9e6d9332da70dd62259d70e5bbc0195f5ea31ffb")),
-            SCRATCH: (0x6EA0000, 0x20000, 0x20000,
-                      bytes.fromhex("b5a41c3758763bbec72769fab4a2533bf2db0b6312d93d25a695f9e4b9e02260")),
         }
         for region_id, (base, length, unit, stock) in expected.items():
             row = find(region_id, 0x0001000A)
@@ -815,11 +811,24 @@ class Fixture(unittest.TestCase):
             self.assertEqual(bytes(r.stock), stock)
             self.assertFalse(bool(find(region_id, 0x0001000B)),
                              f"C1.11 row unexpectedly present for region {region_id:#x}")
-        # Check-path with real catalog rejects a C1.11 marker header with PATCH_TARGET.
-        marker = bytearray((P.parent / "host/patches/zr-marker-885.zplugin").read_bytes())
-        struct.pack_into("<I", marker, 24, 0x0001000B)
+        # Retired legacy PATCH_ZR_885 (0x80000001 at tail u885) must be absent from real catalog.
+        self.assertFalse(bool(find(0x80000001, 0x0001000A)),
+                         "retired PATCH_ZR_885 unexpectedly present in catalog")
+        # Regression: retired region 0x80000001 is rejected with PATCH_TARGET (check & apply), zero I/O.
+        marker_path = P.parent / "host/patches/zr-marker-885.zplugin"
+        marker = marker_path.read_bytes() if marker_path.is_file() else package(self.memory(0, UNIT), [(0, b"M")], 0x80000001, fw=0x0001000A, pkg=vendor)
+        for chk in (True, False):
+            self.dll.fixture_reset()
+            self.set_counter("use_catalog", 1)
+            self.start(marker, nand=2, check=chk)
+            out = self.finish()
+            self.assertIn("ERR PLUGIN target", out)
+            self.assertEqual((self.count("flash_reads"), self.count("writes"), self.count("erases")), (0, 0, 0))
+        # Check-path with real catalog rejects a C1.11 EG header with PATCH_TARGET.
+        eg_c111 = bytearray(package(self.memory(0, UNIT), [(12, b"X")], EG, fw=0x0001000B, pkg=vendor))
+        self.dll.fixture_reset()
         self.set_counter("use_catalog", 1)
-        self.start(bytes(marker), check=True)
+        self.start(bytes(eg_c111), check=True)
         out = self.finish()
         self.assertIn("PLUGIN metadata=fail error=target", out)
         self.assertIn("ERR PLUGIN target", out)
@@ -851,7 +860,7 @@ class Fixture(unittest.TestCase):
         struct.pack_into("<H", new_magic_v5, 8, 5)
         cases = [
             ("wrong_vendor", package(stock_u, [(8, b"OK")], vendor="Canon")),
-            ("wrong_model", package(stock_u, [(8, b"OK")], model="OTHER")),
+            ("wrong_model", package(stock_u, [(8, b"OK")], model="Z6III")),
             ("wrong_firmware", package(stock_u, [(8, b"OK")], fw=0x0001000B)),
             ("legacy_v1_header", b"SAPATCH\0\x01\x00\xc0\x00\x58\x00\x01\x00" + bytes(240)),
             ("legacy_v3_header", bytes(legacy_v3)),
@@ -1004,7 +1013,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual((schema, kind, mode, flags & 1), (1, 6, 2, 1))
 
     def test_revert_fastlane_high_extent_three_phase_and_uncommitted_disconnect(self):
-        # Regression for the live ZR revert wedge: dense small extents (like dense unit 2's
+        # Regression for the live ZR revert wedge: dense small extents (like Fenestra unit 2's
         # 12,931 extents) must NOT re-read inverse pages per extent or run inverse overlay
         # during Phase 1 precheck, must update view 0 done/total live, batch cleanup discards,
         # and abort immediately on uncommitted session disconnect.

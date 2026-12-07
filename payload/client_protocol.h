@@ -7,7 +7,8 @@ enum client_op { CLIENT_VER=1, CLIENT_INFO, CLIENT_PATCH, CLIENT_REVERT, CLIENT_
 enum client_mode { CLIENT_DEFAULT, CLIENT_UPLOAD, CLIENT_APPLY, CLIENT_CHECK, CLIENT_STATUS, CLIENT_LIST,
                    CLIENT_SCRATCH_EG, CLIENT_SCRATCH_LI,
                    CLIENT_FILE_EG, CLIENT_FILE_LI, CLIENT_FILE_BOTH,
-                   CLIENT_CHECK_EG, CLIENT_CHECK_LI, CLIENT_CHECK_BOTH };
+                   CLIENT_CHECK_EG, CLIENT_CHECK_LI, CLIENT_CHECK_BOTH,
+                   CLIENT_FORCE_EG, CLIENT_FORCE_LI, CLIENT_FORCE_BOTH };
 enum client_parse { CLIENT_VALID, CLIENT_UNSUPPORTED, CLIENT_USAGE };
 struct client_request { enum client_op op; enum client_mode mode; char *name, *name2;
     uint32_t upload_size;

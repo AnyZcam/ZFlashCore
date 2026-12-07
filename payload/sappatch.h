@@ -12,7 +12,6 @@
 #define PAYLOAD_VENDOR_NAME "Nikon"
 #define PATCH_EG 1u
 #define PATCH_NISI 2u
-#define PATCH_ZR_885 UINT32_C(0x80000001)
 #define PATCH_CHUNK 512u
 struct patch_header {
     uint8_t magic[8];

@@ -21,7 +21,7 @@ from mksappatch import build_bundle
 LAB = Path(os.environ.get("SAPP_LAB_ANALYSIS", REPO / "analysis"))
 CAPTURES = {
     "zr": (LAB / "zr-port-20261111/nand-fastdump-20261113", "live", 13369),
-    "alt": (LAB / "alt-port-20261112/nand-first-read", "full", 7726),
+    "z8": (LAB / "z8-port-20261112/nand-first-read", "full", 7726),
 }
 FIRST, END = 0xa740, 0xd740
 PREPARED, ACTIVE, REVERTING, CLEANUP = 2, 3, 4, 5
@@ -60,7 +60,7 @@ class History(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_mixed_transaction_through_capture_rollover(self):
-        for model,block in (("zr",131072),("alt",65536)):
+        for model,block in (("zr",131072),("z8",65536)):
             with self.subTest(model=model):
                 self.reset(model)
                 try:
@@ -73,7 +73,7 @@ class History(unittest.TestCase):
                     with tempfile.TemporaryDirectory() as tmp:
                         root=Path(tmp)
                         paths=[root/"eg.SPT",root/"nisi.SPT"]
-                        model_str = "ZR" if model == "zr" else "OTHER"
+                        model_str = "ZR" if model == "zr" else "Z8"
                         paths[0].write_bytes(package(base,[(0,b"Y"*len(base))],1,model=model_str))
                         paths[1].write_bytes(package(bytes(4096),[(0,b"A"),(2048,b"B")],2,model=model_str))
                         dest=root/"test.zplugin"; build_bundle(paths,dest)
@@ -414,20 +414,20 @@ class History(unittest.TestCase):
                 self.assertEqual(len(file), n)
                 self.archive_cycle(file, stock, model, SHA(expected))
 
-    def test_real_alt_forward(self):
-        # Convert the pinned v1 alt NFP fixture in memory to v5 (32-byte CRC32 records,
-        # vendor="Nikon", model="OTHER") and verify the full 204k-record archive cycle against ALTP0-baseline.bin.
+    def test_real_z8_forward(self):
+        # Convert the pinned v1 Z8 NFP fixture in memory to v5 (32-byte CRC32 records,
+        # vendor="Nikon", model="Z8") and verify the full 204k-record archive cycle against Z8P0-baseline.bin.
         import zlib
         from test_sappatch import id_bytes
         patches = REPO / "host/patches"
-        raw_v1 = (patches / "alt-nfp-all.zplugin").read_bytes()
+        raw_v1 = (patches / "z8-nfp-all.zplugin").read_bytes()
         H1 = struct.Struct("<8s4H4I4Q32s32s32s32s")
         R1 = struct.Struct("<IIQQ32s32s")
         (magic, ver, hs1, rs1, model_id, count, region, fw, flags, size,
          table1, data1, file_len1, pkg, orig_sha, res_sha, _body_sha) = H1.unpack_from(raw_v1)
         self.assertEqual((magic, ver, hs1, rs1, model_id), (b"SAPATCH\0", 1, 192, 88, 2))
         base = 0x160000
-        p0 = LAB / "alt-port-20261112/nor-mutation-20261114/ALTP0-baseline.bin"
+        p0 = LAB / "z8-port-20261112/nor-mutation-20261114/Z8P0-baseline.bin"
         with p0.open("rb") as f:
             f.seek(base)
             stock = f.read((size + 65535) // 65536 * 65536)
@@ -449,15 +449,15 @@ class History(unittest.TestCase):
         fwd_body = bytes(fwd_table) + bytes(fwd_lits)
         inv_body = bytes(inv_table) + bytes(inv_lits)
         v6_fwd = H.pack(b"ZPLUGIN\0", 6, H.size, R.size, 0, count, region, fw, flags,
-                        id_bytes("Nikon"), id_bytes("OTHER"), size, H.size, data5, H.size + len(fwd_body),
+                        id_bytes("Nikon"), id_bytes("Z8"), size, H.size, data5, H.size + len(fwd_body),
                         pkg, orig_sha, res_sha, SHA(fwd_body)) + fwd_body
         v6_inv = H.pack(b"ZPLUGIN\0", 6, H.size, R.size, 0, count, region, fw, flags,
-                        id_bytes("Nikon"), id_bytes("OTHER"), size, H.size, data5, H.size + len(inv_body),
+                        id_bytes("Nikon"), id_bytes("Z8"), size, H.size, data5, H.size + len(inv_body),
                         pkg, res_sha, orig_sha, SHA(inv_body)) + inv_body
-        self.archive_cycle(v6_fwd, stock, "alt", SHA(v6_inv), 65536, base)
+        self.archive_cycle(v6_fwd, stock, "z8", SHA(v6_inv), 65536, base)
 
     def test_high_extent_revert_fastlane_and_batched_cleanup(self):
-        # Mirror dense unit 2 (dense small extents in one 128 KiB NOR unit):
+        # Mirror Fenestra unit 2 (dense small extents in one 128 KiB NOR unit):
         # compare 10 extents vs 1,000 extents on the real ZR NAND capture to prove
         # cached inverse reads scale with archive pages (~12 pages), NOT extent count (+4,000 reads),
         # and batched op2 cleanup restores stock NOR byte-for-byte with exact stock FTL replay.

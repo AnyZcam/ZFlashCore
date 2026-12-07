@@ -5,7 +5,7 @@
 #include "probe.h"
 #include "platform.h"
 #include "shell.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "usb/cdc.h"
 #include "usb/internal.h"
 #include "perf.h"
@@ -220,7 +220,7 @@ static unsigned plausible(const uint32_t *w) {
         a && w[3] && (uint64_t)a*w[3]<=65535;
 }
 static unsigned admission(unsigned idle) {
-    if (!idle || shell_diag.io_active || !nvme_dma_retired() || cdc_rx_blocked() ||
+    if (!idle || shell_diag.io_active || !blk_dma_retired() || cdc_rx_blocked() ||
         cdc_lease_diag.held_mask || cdc_lease_diag.quarantine_mask || (!booting && !cdc_connected())) return NF_BUSY;
     if (!probe_ready || probe_fault.active || probe_context_ready()) return NF_CONTEXT;
     return NF_OK;

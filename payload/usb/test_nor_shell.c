@@ -23,7 +23,7 @@ static void expect_confirmation(unsigned unit,const char *verb) {
     else if (!strcmp(verb,"program")) snprintf(cmd,sizeof cmd,"nor program 0x%x aabbccdd %08x\n",unit*NOR_UNIT,unit_hash(unit));
     else snprintf(cmd,sizeof cmd,"nor write 0x%x 4 11223344 %08x\n",unit*NOR_UNIT,unit_hash(unit));
     unsigned mutations=model_mutations; run_nor(cmd);
-    assert(strstr(captured,"can brick the device") && strstr(captured,"type the unit hash again to confirm:\r\n"));
+    assert(strstr(captured,"can brick the camera") && strstr(captured,"type the unit hash again to confirm:\r\n"));
     assert(!strstr(captured,"> ") && model_mutations==mutations);
     if (unit==7) assert(strstr(captured,"boot parameters"));
     if (!unit) assert(strstr(captured,"firststage"));
@@ -53,7 +53,8 @@ static void nor_no_confirm_tests(void) {
     run_nor("nor erase --no-confirm 11\n");
     assert(strstr(captured,"OK NOR verified") && nor_flash[11*NOR_UNIT+4]==0xff);
 
-    /* Danger/loader units (0 and 7) REFUSE --no-confirm with zero mutations. */
+    /* Danger/loader units (0 and 7) AND calibration/identity tail units
+     * (NOR_EG_END/NOR_UNIT..NOR_BOUND/NOR_UNIT-1) REFUSE --no-confirm with zero mutations. */
     mut_before=model_mutations;
     run_nor("nor erase --no-confirm 7\n");
     assert(strstr(captured,"danger/poisoned unit requires confirmation") && model_mutations==mut_before);
@@ -61,6 +62,22 @@ static void nor_no_confirm_tests(void) {
     assert(strstr(captured,"danger/poisoned unit requires confirmation") && model_mutations==mut_before);
     run_nor("nor write --no-confirm 0xe0000 4 11223344\n");
     assert(strstr(captured,"danger/poisoned unit requires confirmation") && model_mutations==mut_before);
+    snprintf(cmd,sizeof cmd,"nor erase --no-confirm %u\n",NOR_EG_END/NOR_UNIT); run_nor(cmd);
+    assert(strstr(captured,"danger/poisoned unit requires confirmation") && model_mutations==mut_before);
+    snprintf(cmd,sizeof cmd,"nor program --no-confirm 0x%x aabbccdd\n",NOR_EG_END); run_nor(cmd);
+    assert(strstr(captured,"danger/poisoned unit requires confirmation") && model_mutations==mut_before);
+    snprintf(cmd,sizeof cmd,"nor write --no-confirm 0x%x 4 11223344\n",NOR_BOUND-NOR_UNIT); run_nor(cmd);
+    assert(strstr(captured,"danger/poisoned unit requires confirmation") && model_mutations==mut_before);
+    /* Interactive tail write prompts with table-driven calibration/identity tail label. */
+    {
+        uint32_t ff_crc=crc32_update(UINT32_MAX,nor_flash+11*NOR_UNIT,NOR_UNIT)^UINT32_MAX;
+        snprintf(cmd,sizeof cmd,"nor erase %u %08x\n",NOR_EG_END/NOR_UNIT,ff_crc); run_nor(cmd);
+        assert(strstr(captured,"WARNING calibration/identity tail") &&
+               strstr(captured,"type the unit hash again to confirm:") &&
+               model_mutations==mut_before);
+        run_nor("help\n");
+        assert(strstr(captured,"confirmation cancelled") && model_mutations==mut_before);
+    }
 
     /* Malformed/contradictory --no-confirm forms refused with zero mutations. */
     const char *bad[]={"nor read --no-confirm 0 4\n","nor id --no-confirm\n",
@@ -167,7 +184,13 @@ unsigned __wrap_patch_job_step(char *out, unsigned cap) {
 /* One identity edit in EG, on the RAM card. Only that erase unit is backed
  * by the fixture; a whole-region walk would run off the modeled flash. */
 static void patch_transport_test(void) {
+#if defined(PAYLOAD_MODEL_ZR)
     unsigned fw = 0x1000a;
+#elif defined(PAYLOAD_MODEL_Z8)
+    unsigned fw = 0x3000b;
+#else
+    unsigned fw = 0x20000;
+#endif
     const struct patch_region *eg = patch_find_region(PATCH_EG, fw);
     struct { struct patch_header h; struct patch_record r; uint8_t byte; } p = {0};
     p.h = (struct patch_header){.magic=PATCH_MAGIC, .version=PATCH_FORMAT_V6, .header_bytes=sizeof p.h,
@@ -356,7 +379,7 @@ static void nor_shell_tests(void) {
         nor_reset_at=4;
         snprintf(cmd,sizeof cmd,"nor write 0x160000 4 01020304 %08x\n",unit_hash(11)); run_nor(cmd);
         assert(model_mutations==1 && !model_array_writes && nor_diag.poisoned);
-        assert(strstr(captured,"ZFlashCore") && strstr(captured,"card push") && !strstr(captured,"OK NOR"));
+        assert(strstr(captured,"rev43") && strstr(captured,"card push") && !strstr(captured,"OK NOR"));
         run_nor("nor stat\n"); assert(strstr(captured,"poisoned=1"));
         assert(strstr(captured,"cause=session cancellation"));
         nor_latch_tests();

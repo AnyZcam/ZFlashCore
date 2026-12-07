@@ -7,8 +7,8 @@
 #include "sap1_registry.h"
 #include "model_profile.h"
 
-#ifndef PAYLOAD_MODEL_ZR
-#error "inp_glue.c requires a configured target model profile"
+#if (defined(PAYLOAD_MODEL_ZR) + defined(PAYLOAD_MODEL_Z8)) != 1
+#error "inp_glue.c requires exactly one of PAYLOAD_MODEL_ZR or PAYLOAD_MODEL_Z8"
 #endif
 
 #ifndef BUILD_ID
@@ -199,6 +199,10 @@ static int inp_print_once(void) {
     string(" sw2=0x"); hex(r[5], 8);
     string(" d0="); inp_signed_dec(inp_dial(0u));
     string(" d1="); inp_signed_dec(inp_dial(1u));
+#ifdef PAYLOAD_MODEL_Z8
+    string(" d2="); inp_signed_dec(inp_dial(2u));
+    string(" d3="); inp_signed_dec(inp_dial(3u));
+#endif
     string(" pv="); decimal((r[0] >> 16) & 0xffu);
 #ifdef PAYLOAD_MODEL_ZR
     string(" zm="); decimal((r[0] >> 24) & 0xffu);

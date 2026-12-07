@@ -106,13 +106,17 @@ FRESULT __wrap_f_rename(const TCHAR *a,const TCHAR *b) {
     rename_faults>>=1;
     return fail_publish || fail ? FR_DISK_ERR : __real_f_rename(a,b);
 }
+static struct patch_region fake_eg;
+static uint8_t full_eg[NOR_UNIT];
+const struct patch_region *__real_patch_find_region(uint32_t,uint32_t);
 #ifdef PAYLOAD_MILESTONE_N
 volatile struct nf_diagnostics nf_diag;
-static uint8_t scratch[NOR_UNIT], witness[NOR_UNIT], *history[HISTORY_END-HISTORY_FIRST];
+static uint8_t *history[HISTORY_END-HISTORY_FIRST];
 static uint64_t sequence;
 unsigned cut_usb, mutations;
 #if PAYLOAD_FLASH_SCRATCH_TRIAL
 #include "client_flash_trial.h"
+static uint8_t scratch[NOR_UNIT];
 static uint8_t logical_page[2048];
 unsigned trial_mapped, trial_writes, trial_erases, trial_programs, trial_read_faults;
 void fixture_trial_archive(unsigned state) { whiteboard_writer()->job.archive=state; }
@@ -124,9 +128,11 @@ void fixture_trial_change(unsigned at,unsigned byte) {
     if (at>=NOR_UNIT) abort();
     scratch[at]=byte;
 }
+#else
+static struct patch_region fake_nisi;
+static uint8_t full_nisi[2 * 2048];
+static unsigned nisi_mapped[2];
 #endif
-static struct patch_region fake_eg;
-static uint8_t full_eg[NOR_UNIT];
 unsigned fail_target_program, history_reads;
 void fixture_full_eg(void) {
     memset(full_eg,255,sizeof full_eg);
@@ -158,26 +164,31 @@ void fixture_copy_root(unsigned copy,const uint8_t page[HISTORY_PAGE]) {
     if (!*p) abort();
     memcpy(*p,page,HISTORY_PAGE);
 }
-const struct patch_region *__real_patch_find_region(uint32_t,uint32_t);
-const struct patch_region *__wrap_patch_find_region(uint32_t id,uint32_t fw) {
-    return id==PATCH_EG && fake_eg.firmware==fw ? &fake_eg : __real_patch_find_region(id,fw);
-}
 void fixture_targets_reset(void) {
     for (unsigned i=0;i<HISTORY_END-HISTORY_FIRST;++i) { free(history[i]); history[i]=NULL; }
-    memset(scratch,255,sizeof scratch); memset(witness,255,sizeof witness);
+    memset(full_eg,255,sizeof full_eg);
     fake_eg=*__real_patch_find_region(PATCH_EG,0x1000a);
-    fake_eg.length=2048; patch_digest(scratch,2048,fake_eg.stock);
+    fake_eg.length=sizeof full_eg; patch_digest(full_eg,sizeof full_eg,fake_eg.stock);
     mutations=cut_usb=fail_target_program=0; sequence=1;
 #if PAYLOAD_FLASH_SCRATCH_TRIAL
+    memset(scratch,255,sizeof scratch);
     trial_mapped=trial_writes=trial_erases=trial_programs=trial_read_faults=0;
     memset(logical_page,255,sizeof logical_page);
+#else
+    memset(full_nisi,0,sizeof full_nisi);
+    nisi_mapped[0]=nisi_mapped[1]=1;
+    fake_nisi=*__real_patch_find_region(PATCH_NISI,0x1000a);
+    fake_nisi.length=sizeof full_nisi; patch_digest(full_nisi,sizeof full_nisi,fake_nisi.stock);
 #endif
 }
 static uint8_t *target(uint32_t at,unsigned n) {
     unsigned unit=at/NOR_UNIT,off=at%NOR_UNIT;
     if (n>NOR_UNIT-off) abort();
-    if (fake_eg.length==sizeof full_eg && unit==fake_eg.base/NOR_UNIT) return full_eg+off;
-    return unit==885 ? scratch+off : unit==890 ? witness+off : NULL;
+    if (fake_eg.length<=sizeof full_eg && unit==fake_eg.base/NOR_UNIT) return full_eg+off;
+#if PAYLOAD_FLASH_SCRATCH_TRIAL
+    if (unit==885) return scratch+off;
+#endif
+    return NULL;
 }
 int nor_stream_read(uint32_t at,void *dst,uint32_t n) {
     ++target_reads;
@@ -245,7 +256,11 @@ unsigned nand_ftl_patch_page(uint32_t lpn,uint8_t *p,unsigned *mapped) {
     } else if (p) memset(p,0,sizeof logical_page);
     return 0;
 #else
-    (void)lpn; (void)p; (void)mapped; return 1;
+    if (lpn>=2u) return 1;
+    *mapped=nisi_mapped[lpn];
+    if (*mapped && p) memcpy(p,full_nisi+lpn*2048u,2048u);
+    else if (p) memset(p,0,2048u);
+    return 0;
 #endif
 }
 int nand_nisi_write(uint32_t lpn,uint32_t pages,const uint8_t *p) {
@@ -255,7 +270,11 @@ int nand_nisi_write(uint32_t lpn,uint32_t pages,const uint8_t *p) {
     trial_mapped=1; ++trial_writes; ++mutations;
     return 0;
 #else
-    (void)lpn; (void)pages; (void)p; return 1;
+    if (!shell_patch_committed() || lpn>=2u || pages>2u) abort();
+    if (p) { memcpy(full_nisi+lpn*2048u,p,2048u); nisi_mapped[lpn]=1; }
+    else { memset(full_nisi+lpn*2048u,0,2048u); nisi_mapped[lpn]=0; }
+    ++mutations;
+    return 0;
 #endif
 }
 int nand_nisi_write_batch(uint32_t lpn,uint32_t pages,const uint8_t *p,unsigned flush) {
@@ -289,14 +308,29 @@ int nand_history_write_batch(void *unused,uint32_t lpn,const uint8_t *data,unsig
     (void)flush;
     return nand_history_write(unused,lpn,data);
 }
-unsigned fixture_pixel(void) { return scratch[12]; }
+unsigned fixture_pixel(void) { return full_eg[12]; }
 #else
 int nor_stream_read(uint32_t at,void *dst,uint32_t n) {
     ++target_reads;
-    if (at<885u*NOR_UNIT || n>886u*NOR_UNIT-at) return 1;
+    if (at<NOR_BOOT_END || at-NOR_BOOT_END>NOR_UNIT || n>NOR_UNIT-(at-NOR_BOOT_END)) return 1;
     memset(dst,255,n); return 0;
 }
 #endif
+const struct patch_region *__wrap_patch_find_region(uint32_t id,uint32_t fw) {
+    if (!fake_eg.firmware) {
+        const struct patch_region *real_eg=__real_patch_find_region(PATCH_EG,0x1000a);
+        if (real_eg) {
+            memset(full_eg,255,sizeof full_eg);
+            fake_eg=*real_eg; fake_eg.length=sizeof full_eg;
+            patch_digest(full_eg,sizeof full_eg,fake_eg.stock);
+        }
+    }
+    if (id==PATCH_EG && fake_eg.firmware==fw) return &fake_eg;
+#if defined(PAYLOAD_MILESTONE_N) && !PAYLOAD_FLASH_SCRATCH_TRIAL
+    if (id==PATCH_NISI && fake_nisi.firmware==fw) return &fake_nisi;
+#endif
+    return __real_patch_find_region(id,fw);
+}
 int nor_read(uint32_t at,void *dst,uint32_t n) {
     if (!identity_fixture) return nor_stream_read(at,dst,n);
     ++identity_reads; memset(dst,0,n);

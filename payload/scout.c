@@ -4,7 +4,7 @@
 #include "nf_init.h"
 #include "probe.h"
 #include "shell.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "usb/internal.h"
 #include "crc32.h"
 #include <string.h>
@@ -120,7 +120,7 @@ unsigned scout_guard(unsigned *stop) {
     if (ns.owner!=SO_SCOUT || sc.owner!=SO_SCOUT || nd.raw_attempt!=1 ||
         nd.discovery_used || nd.qualification || nd.pinned || nd.candidate_valid || nd.qualification_reads ||
         !zeros((const void *)nd.qual,sizeof nd.qual) ||
-        !shell_nand_owner_ok() || !nvme_dma_retired() || cdc_rx_blocked() || cdc_lease_diag.held_mask || cdc_lease_diag.quarantine_mask ||
+        !shell_nand_owner_ok() || !blk_dma_retired() || cdc_rx_blocked() || cdc_lease_diag.held_mask || cdc_lease_diag.quarantine_mask ||
         shell_diag.io_active || ns.io_active || ns.open_mask || ns.allow_writes || ns.mode || ns.lease_live ||
         nd.sink || nd.job || nd.sink_quarantined || (ns.job_state && ns.job_state!=NAND_REPORT_JOB)) return ND_LEASE;
     *stop=ST_INTEGRITY;
@@ -233,7 +233,7 @@ unsigned scout_request(uint32_t nonce,unsigned index,unsigned idle) {
             nd.profile!=NPRO_CONFIGURED || nd.reads || nd.discovery_used || nd.candidate_valid || nd.pinned ||
             nd.qualification || nd.qualification_reads || !zeros((const void *)nd.qual,sizeof nd.qual)) return scout_refused(ND_LADDER);
         if (!nf_read_ready() || !nf_diag.init_generation || !nf_diag.generation) return scout_refused(ND_CONFIG);
-        if (!shell_nand_owner_ok() || !cdc_connected() || !usb.configuration || usb_diag.failure || !nvme_dma_retired() || cdc_rx_blocked() ||
+        if (!shell_nand_owner_ok() || !cdc_connected() || !usb.configuration || usb_diag.failure || !blk_dma_retired() || cdc_rx_blocked() ||
             cdc_lease_diag.held_mask || cdc_lease_diag.quarantine_mask || shell_diag.io_active || ns.io_active || ns.open_mask ||
             ns.allow_writes || ns.mode || ns.lease_live || nd.sink || nd.job || nd.nonce || nd.frames) return scout_refused(ND_BUSY);
         if (!nand_context()) return scout_refused(ND_CONTEXT);

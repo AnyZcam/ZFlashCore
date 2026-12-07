@@ -6,7 +6,7 @@
 #include "nf_init.h"
 #include "probe.h"
 #include "shell.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "crc32.h"
 #include "usb/internal.h"
 #include <string.h>
@@ -47,7 +47,7 @@ static unsigned nand_admit(uint32_t gen, unsigned require_session) {
     if (!nf_read_ready()) return ND_CONFIG;
     if (require_session && (!cdc_connected() || cdc_generation()!=gen || usb_diag.failure)) return ND_SESSION;
     if (!nand_context()) return ND_CONTEXT;
-    if (nd.active || nand_active() || shell_diag.io_active || !nvme_dma_retired() || cdc_rx_blocked() ||
+    if (nd.active || nand_active() || shell_diag.io_active || !blk_dma_retired() || cdc_rx_blocked() ||
         cdc_lease_diag.held_mask || cdc_lease_diag.quarantine_mask || nd.sink_quarantined ||
         unretired_read()) return ND_BUSY;
     if (nd.raw_attempt || (ns.owner!=SO_NONE && ns.owner!=SO_ORDINARY) || sc.owner!=ns.owner) return ND_LADDER;

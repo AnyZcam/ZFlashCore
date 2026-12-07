@@ -1,5 +1,5 @@
-#ifndef ZFLASH_USB_H
-#define ZFLASH_USB_H
+#ifndef Z6III_USB_H
+#define Z6III_USB_H
 #include <stdint.h>
 #include <stddef.h>
 
@@ -63,6 +63,23 @@ struct usb_diagnostics {
 #endif
 };
 extern volatile struct usb_diagnostics usb_diag;
+
+#if defined(PAYLOAD_MODEL_Z9) && !defined(USB_HOST_TEST)
+struct z9_usb_bisect_diag {
+    uint32_t clk_before, clk_after, pfr_after, gpio_hi, gpio_lo;
+    uint32_t i2c_cr_rb, i2c_s_tx1, i2c_q_tx1, intb_polls;
+    uint32_t cs_status, cs_val, gpio_post_cs;
+    uint32_t rb_status, rb_val, tca_sts_pre, cc_pre, cc_post, conn_dsts;
+    uint32_t vbus_wait_ms;
+    uint8_t stage[6];
+    uint8_t fail_stage, fail_code, stage_d_tries, vbus_bounces;
+};
+extern volatile struct z9_usb_bisect_diag z9_bisect_diag;
+extern volatile uint8_t z9_bisect_fail_stage;
+extern volatile uint8_t z9_bisect_fail_code;
+unsigned z9_vbus_present(void);
+int z9_usb_attach_prepare(void);
+#endif
 
 /* Single owner, masked CPU IRQs, MMU/D-cache off. usb_init is called ONCE.
  * No call retries after a failure; negative returns encode the LED stage.

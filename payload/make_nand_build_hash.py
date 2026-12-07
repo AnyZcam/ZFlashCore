@@ -23,10 +23,14 @@ def identity(model=None):
     names.update('usb/'+n+'.c' for n in ('board','dwc3','ep0','bulk','cdc'))
     names.update('fatfs/'+n+'.c' for n in ('ff','ffunicode'))
     if model:
-        names.update(('pack_milestone_a.py',))
-    if model=='zr':
+        names.update(('zr_bringup.py','pack_milestone_a.py'))
+    if model in ('zr','z8','z6iii','zf','z5ii','z9'):
         names.update(('cpu_zr.c','cpu_secondary.S'))
-    if model=='zr' and os.environ.get('PAYLOAD_FLASH_FILE','1')=='1':
+    if model in ('zf','z5ii'):
+        names.discard('nvme_c.c')
+        names.discard('nvme_bringup.S')
+        names.update(('sd_c.c','zf_bringup.S'))
+    if model in ('zr','z8','z6iii','zf','z5ii','z9') and os.environ.get('PAYLOAD_FLASH_FILE','1')=='1':
         names.update(('client_flash_file.c','client_flash_seq.c'))
     if os.environ.get('PAYLOAD_FLASH_SCRATCH_TRIAL')=='1':
         names.update(('client_flash_seq.c','client_flash_trial.c'))
@@ -50,7 +54,7 @@ def identity(model=None):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--check',action='store_true')
-    parser.add_argument('--model',choices=['zr'])
+    parser.add_argument('--model',choices=['zr','z8','z6iii','zf','z5ii','z9'])
     parser.add_argument('--output-dir',type=Path)
     args=parser.parse_args()
     if bool(args.model)!=bool(args.output_dir):parser.error('--model and --output-dir must be paired')

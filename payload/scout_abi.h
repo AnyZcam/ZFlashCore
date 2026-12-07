@@ -1,6 +1,6 @@
 /* Rev37 scan domain; NSC4/NSR4 layout remains the rev34 ABI. */
-#ifndef ZFLASH_SCOUT_SPEC_ABI_H
-#define ZFLASH_SCOUT_SPEC_ABI_H
+#ifndef Z6III_SCOUT_SPEC_ABI_H
+#define Z6III_SCOUT_SPEC_ABI_H
 #include <stdint.h>
 #include <stddef.h>
 

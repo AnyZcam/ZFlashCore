@@ -53,7 +53,11 @@ int usb_data_service(void) {
             static const unsigned order[] = {4, 2, 3};
             for (unsigned i = 0; i < 3; ++i) {
                 unsigned b = order[i], in = b != 3, ep = b == 2 ? 1 : b == 3 ? 2 : 3;
+#if PAYLOAD_USB_SS
+                unsigned mps = b == 4 ? 16 : usb_is_ss() ? 1024 : usb.speed ? 512 : 64;
+#else
                 unsigned mps = b == 4 ? 16 : usb.speed ? 512 : 64;
+#endif
                 unsigned fifo = b == 4 ? 1 : b == 2 ? 2 : 0;
                 uint32_t p0 = ((b == 4 ? 3u : 2u) << 1) | (mps << 3) | (fifo << 17);
                 uint32_t p1 = (in << 25) | (ep << 26) | 0x500 | (b == 4 ? 9u << 16 : 0);

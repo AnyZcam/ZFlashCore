@@ -95,7 +95,70 @@ static unsigned epoch, transaction_owned;
 static int alive(void) { return transaction_owned || (nor_hw_connected() && epoch==nor_hw_epoch()); }
 int nor_span(uint32_t off, uint32_t len) { return len && off<NOR_BOUND && len<=NOR_BOUND-off; }
 #ifndef PAYLOAD_NOR_READONLY
-int nor_danger(uint32_t unit) { return unit<NOR_BOOT_END/NOR_UNIT; }
+_Static_assert(NOR_BOOT_END % NOR_UNIT == 0 && NOR_EG_END % NOR_UNIT == 0 &&
+               NOR_BOUND % NOR_UNIT == 0 && NOR_BOOT_END < NOR_EG_END &&
+               NOR_EG_END <= NOR_BOUND, "NOR protected region geometry");
+
+/* Data-structure-driven per-model NOR protection table. Ordered most-specific
+ * first so nor_danger_label() returns the exact sub-region label; nor_danger()
+ * matches any entry covering `unit` (and fails closed above NOR_BOUND). */
+static const struct nor_protected_range nor_protected_ranges[] = {
+#if defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II)
+    /* Z8 / Zf / Z5II (64 KiB units, 2048 total):
+     *   0..21      R00/R01 bootloader & DRAM training save (u14..15)
+     *   22..1431   R02 EG/MAIN writable window [0x0160000, 0x5980000)
+     *   1432..2047 SNOR_USER calibration/identity/settings/logs tail */
+    { 0u,    1u,    "firststage/bootloader" },
+    { 14u,   16u,   "boot parameters" },
+    { 0u,    22u,   "bootloader" },
+    { 1432u, 2048u, "calibration/identity tail" },
+#elif defined(PAYLOAD_MODEL_Z9)
+    /* Z9 (128 KiB units, 1024 total; Micron MT35XU01G 2c:5b:1b, strap bit9=1):
+     *   0..10     R00/R01 bootloader & DDR calibration SAVE (u4 @ 0x080000)
+     *   11..715   R02 EG/MAIN writable window [0x0160000, 0x5980000)
+     *   716..1023 SNOR_USER calibration/identity/settings/logs tail */
+    { 0u,    1u,    "firststage/bootloader" },
+    { 4u,    5u,    "boot parameters" },
+    { 0u,    11u,   "bootloader" },
+    { 716u,  1024u, "calibration/identity tail" },
+#elif defined(PAYLOAD_MODEL_ZR)
+    /* ZR (128 KiB units, 1024 total):
+     *   0..10     R00/R01 bootloader & DRAM training save (u7)
+     *   11..799   R02 EG/MAIN writable window [0x0160000, 0x6400000)
+     *   800..1023 SNOR_USER calibration/identity/cloud-keys/settings tail */
+    { 0u,    1u,    "firststage/bootloader" },
+    { 7u,    8u,    "boot parameters" },
+    { 0u,    11u,   "bootloader" },
+    { 800u,  1024u, "calibration/identity tail" },
+#else
+    /* Z6III (128 KiB units, 1024 total):
+     *   0..10     R00/R01 bootloader & DRAM training save (u7)
+     *   11..715   R02 EG/MAIN writable window [0x0160000, 0x5980000)
+     *   716..1023 SNOR_USER calibration/identity/cloud-keys/settings tail */
+    { 0u,    1u,    "firststage/bootloader" },
+    { 7u,    8u,    "boot parameters" },
+    { 0u,    11u,   "bootloader" },
+    { 716u,  1024u, "calibration/identity tail" },
+#endif
+};
+
+static const struct nor_protected_range *nor_protected_find(uint32_t unit) {
+    for (unsigned i = 0; i < sizeof nor_protected_ranges / sizeof nor_protected_ranges[0]; ++i) {
+        if (unit >= nor_protected_ranges[i].first_unit &&
+            unit < nor_protected_ranges[i].end_unit)
+            return &nor_protected_ranges[i];
+    }
+    return 0;
+}
+
+int nor_danger(uint32_t unit) {
+    return unit >= NOR_BOUND / NOR_UNIT || nor_protected_find(unit) != 0;
+}
+
+const char *nor_danger_label(uint32_t unit) {
+    const struct nor_protected_range *r = nor_protected_find(unit);
+    return r ? r->label : 0;
+}
 #endif
 static int read_reg(unsigned off, uint32_t *v) { return nor_hw_read(NOR_CONTROL+off,v) ? NOR_BUS : NOR_OK; }
 static int write_reg(unsigned off, uint32_t v) { return nor_hw_write(NOR_CONTROL+off,v) ? NOR_BUS : NOR_OK; }
@@ -296,7 +359,7 @@ static PROBE_SECTION(stream) unsigned sfdp_matches(const struct nor_sfdp_sample 
     unsigned vcr=s->vcr0&0xffff;
     return s->header[0]==s->burst[0] && s->header[1]==s->burst[1] &&
         (s->density==0x3fffffff || s->density==0x8000001e) &&
-        (s->jedec&0xffffff)==0x1b5b2c &&
+        ((s->jedec&0xffffff)==0x1b5b2c || (s->jedec&0xffffff)==0x1b68c8) &&
         (ddr ? (vcr==0xe7e7 || vcr==0xc7c7) : (vcr==0xffff || vcr==0xdfdf));
 }
 PROBE_SECTION(a) int nor_sfdp_probe(enum nor_probe_framing framing, struct nor_sfdp_sample *s) {
@@ -415,7 +478,7 @@ static void flash_step_progress(uint32_t done) {
     struct published_whiteboard *w = whiteboard_writer();
     if (w->flash.kind >= 1u && w->flash.kind <= 5u) w->job.step_done = done;
 #if SAPP_WB_LEGS
-    if (w->flash_legs.active && w->flash.kind >= 6u)
+    if (w->flash_legs.active && w->flash.kind >= 5u)
         __atomic_store_n(&w->flash_legs.eg.step_done, done, __ATOMIC_RELAXED);
 #endif
 #else

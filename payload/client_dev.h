@@ -10,6 +10,8 @@ struct dev_request {
     uint32_t word[4], nonce;
     uint64_t lba;
     const char *name;
+    const uint8_t *data;
+    uint8_t flags;
 };
 unsigned nand_observe_request(const struct dev_request *request,unsigned idle,unsigned fs);
 int nand_stream_description(unsigned op,struct sap1_stream *description);

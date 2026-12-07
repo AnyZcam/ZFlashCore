@@ -1,10 +1,10 @@
-/* Direct-entry M1 B.5: the existing cold USB/EP0 engine, no storage prefix. */
+/* Direct-entry ZR/Z8 B.5: the existing cold USB/EP0 engine, no storage prefix. */
 #include "model_profile.h"
 #include "platform.h"
 #include "app_diag.h"
 #include "usb/usb.h"
-#if !defined(PAYLOAD_MILESTONE_B5) || !defined(PAYLOAD_MODEL_ZR) || defined(USB_SHELL)
-#error This entry is exclusively the direct M1 USB-enumeration milestone
+#if !defined(PAYLOAD_MILESTONE_B5) || (!defined(PAYLOAD_MODEL_ZR) && !defined(PAYLOAD_MODEL_Z8) && !defined(PAYLOAD_MODEL_ZF) && !defined(PAYLOAD_MODEL_Z5II) && !defined(PAYLOAD_MODEL_Z9)) || defined(USB_SHELL)
+#error This entry is exclusively the direct ZR/Z8/Zf/Z5II/Z9 USB-enumeration milestone
 #endif
 #if USB_PORTPARAM != 0
 #error B.5 first profile requires explicit USB_PORTPARAM=0

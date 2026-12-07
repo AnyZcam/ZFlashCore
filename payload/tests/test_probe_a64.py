@@ -3,7 +3,7 @@
 
 The vector installer, system-register instructions, guards, save/restore and
 ERET are real ELF instructions. The fixture supplies ESR/FAR/ELR/SPSR and jumps
-to a vector at a marked access; it does NOT model device bus faults or routing.
+to a vector at a marked access; it does NOT model camera bus faults or routing.
 MMU-on and EASE refusals inject MRS results: no page-table setup or DoubleFault
 extension is required in the emulator.
 """

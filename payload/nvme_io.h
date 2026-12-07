@@ -1,5 +1,5 @@
-#ifndef ZFLASH_NVME_IO_H
-#define ZFLASH_NVME_IO_H
+#ifndef Z6III_NVME_IO_H
+#define Z6III_NVME_IO_H
 #include "nvme_c.h"
 #ifdef NVME_HOST_TEST
 /* Native offline fixtures only; no physical-address dereferences. */

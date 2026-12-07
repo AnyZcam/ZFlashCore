@@ -325,7 +325,7 @@ static void shell_tests(void) {
     shell_fixture_init(); assert(!f_mount(&volume,"0:",1));
     acm_ready(0); fixture_boot_shell(0); drive(20); assert(strstr(captured,"card push"));
     run_command("help\r\nver\nls\rcat ZLOG.TXT\n");
-    assert(strstr(captured,"dump <lba") && strstr(captured,"ZFlashCore"));
+    assert(strstr(captured,"dump <lba") && strstr(captured,"rev43 usb-shell"));
     assert(strstr(captured,"13 ZLOG.TXT") && strstr(captured,"rev16 alive\r\n"));
     blob_save("build-shell/example-session.txt",(const volatile uint8_t *)captured,captured_length);
     run_command("cat BIG.TXT\n"); assert(captured_length == 8192+4);
@@ -341,7 +341,7 @@ static void shell_tests(void) {
     assert(strstr(captured,"oversized") && strstr(captured,"dump <lba"));
     const char nul[] = "cat ZLOG.TXT\0\nver\n";
     captured_length = 0; input_bytes(nul,sizeof nul-1); drive(200);
-    assert(strstr(captured,"invalid") && !strstr(captured,"rev16 alive") && strstr(captured,"ZFlashCore"));
+    assert(strstr(captured,"invalid") && !strstr(captured,"rev16 alive") && strstr(captured,"rev43"));
     unsigned rng = 0x12345678;
     for (unsigned run = 0; run < 128; ++run) {
         uint8_t bytes[300]; bytes[0] = 0;
@@ -374,11 +374,11 @@ static void control_shell_sessions(void) {
         if (value < 4) {
             setup(0x21,0x22,value,0,0); no_data_status();
             assert(cdc_connected() && !usb_diag.stalls);
-            drive(20); assert(strstr(captured,"ZFlashCore"));
+            drive(20); assert(strstr(captured,"rev43"));
         }
         /* value4 sends no line-state request: the first bulk command opens. */
         run_command("help\r\nver\nls\rcat ZLOG.TXT\n");
-        assert(strstr(captured,"dump <lba") && strstr(captured,"ZFlashCore"));
+        assert(strstr(captured,"dump <lba") && strstr(captured,"rev43"));
         assert(strstr(captured,"13 ZLOG.TXT") && strstr(captured,"rev16 alive\r\n"));
         assert(cdc_connected() && !usb_diag.failure && !usb_diag.stalls);
         printf("PASS shell help/ver/ls/cat: %s%u, no stalls\n",value < 4 ? "line-state=" : "bulk-only case=",value);
@@ -387,7 +387,7 @@ static void control_shell_sessions(void) {
 }
 static void probe_shell_tests(void) {
     probe_session=fopen("build-shell/peekpoke-session.txt","w"); assert(probe_session);
-    assert(fputs("SYNTHETIC native bus/abort model, not device output\n",probe_session)>=0);
+    assert(fputs("SYNTHETIC native bus/abort model, not camera output\n",probe_session)>=0);
     probe_model_reset(); acm_ready(0); fixture_boot_shell(FR_NO_FILESYSTEM); drive(20);
     run_command("ver\n");
     assert(strstr(captured,"usb_diag=0x") && strstr(captured,"app_diag=0x") && strstr(captured,"probe=ready"));
@@ -423,7 +423,7 @@ static void probe_shell_tests(void) {
     assert(probe_fault.faulted && !probe_fault.active && strstr(captured,"> "));
     run_command("peek malformed\n"); assert(strstr(captured,"ERR") && !probe_fault.faulted && !probe_fault.esr);
     run_command("help\nver\npeek 0x40000000 4\n");
-    assert(strstr(captured,"peek/poke") && strstr(captured,"ZFlashCore") && !strstr(captured,"ERR"));
+    assert(strstr(captured,"peek/poke") && strstr(captured,"rev43") && !strstr(captured,"ERR"));
     assert(!probe_fault.faulted && !probe_fault.esr);
     probe_model_abort(1,0); before=probe_model_accesses();
     run_command("poke 0x840220000 0x12345678\n");
@@ -449,7 +449,7 @@ static void probe_shell_tests(void) {
     before=probe_model_accesses();
     run_command("mem rd 0x40000000\nmem wr 0x840220000 1\nread 0x40000000\nwrite 0x840220000 1\n");
     assert(before==probe_model_accesses() && strstr(captured,"use mem read or mem write"));
-    run_command("help\nver\n"); assert(strstr(captured,"ZFlashCore") && cdc_connected() && !usb_diag.failure);
+    run_command("help\nver\n"); assert(strstr(captured,"rev43") && cdc_connected() && !usb_diag.failure);
     assert(strstr(captured,"mem read <addr>") && strstr(captured,"mem write <addr>"));
     assert(!fclose(probe_session)); probe_session=0;
     puts("PASS peek/poke shell: aligned row budget, defaults/max, hex/decimal, malformed arguments, read/write/readback aborts, FnV, mismatch, no retries, fault reset and surviving CDC session");
@@ -466,6 +466,7 @@ static void probe_shell_tests(void) {
 #include "test_nor_shell.c"
 #include "test_nor_stream.c"
 #include "test_nor_dump.c"
+#include "test_nor_z8.c"
 #include "test_xfer_diag.c"
 #include "test_throughput.c"
 #include "test_rx_lease.c"
@@ -484,6 +485,9 @@ int main(int argc, char **argv) {
     setvbuf(stdout,0,_IOLBF,0);
     if (argc==2 && !strcmp(argv[1],"--nor-tests")) { nor_shell_tests();return 0; }
     if (argc==2 && !strcmp(argv[1],"--nor-stream-tests")) { nor_stream_tests();return 0; }
+#ifdef PAYLOAD_MODEL_Z8
+    if (argc==2 && !strcmp(argv[1],"--z8-nor-tests")) { z8_nor_tests();z8_nor_stream_tests();return 0; }
+#endif
     if (argc==2 && !strcmp(argv[1],"--lease-tests")) { rx_lease_tests(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--nand-sweep-tests")) { nand_sweep_tests();return 0; }
     if (argc==2 && !strcmp(argv[1],"--nand-open-tests")) { nand_open_tests();return 0; }

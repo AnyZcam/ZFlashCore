@@ -88,7 +88,7 @@ def linked(folder, loaders):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--loader", type=Path, action="append", default=[],
-                        help="also compare the terminal bytes at F+0x9360c in this ZR stock loader")
+                        help="also compare the terminal bytes at F+0x9360c in this ZR or Z8 stock loader")
     parser.add_argument("build", type=Path, help="ZR build directory with build.json")
     args = parser.parse_args()
     linked(args.build, args.loader)

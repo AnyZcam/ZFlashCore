@@ -84,7 +84,7 @@ static void assert_quarantine(void) {
     unsigned writes=shell_fixture_writes(), probes=probe_model_accesses();
     run_command("mem write 0x840220000 42\nhelp\nrecv EVIL.BIN 0\n");
     assert(!captured_length && writes==shell_fixture_writes() && probes==probe_model_accesses());
-    fresh_session(); run_command("help\nver\n"); assert(strstr(captured,"ZFlashCore") && cdc_connected());
+    fresh_session(); run_command("help\nver\n"); assert(strstr(captured,"rev43") && cdc_connected());
 }
 static void filexfer_tests(void) {
     assert((crc32_update(UINT32_MAX,"123456789",9)^UINT32_MAX)==0xcbf43926);

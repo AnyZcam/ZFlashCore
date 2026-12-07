@@ -6,7 +6,7 @@
 #include "shell.h"
 #include "nf_init.h"
 #include "probe.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "usb/internal.h"
 #include "perf.h"
 #include "crc32.h"
@@ -119,7 +119,7 @@ unsigned nand_active(void) { return ns.job_state!=J_IDLE; }
 static void sink_error(unsigned error) {
     if (!nd.error) nd.error=error;
     ns.code=error;ns.failed=1;nand_fail(error);
-    if (!nvme_dma_retired() || !nand_context()) nd.sink_quarantined=1;
+    if (!blk_dma_retired() || !nand_context()) nd.sink_quarantined=1;
     ns.close_file=0;ns.job_state=nd.sink_quarantined ? J_DONE : J_CLOSE;
 }
 void nand_cancel_job(void) {
@@ -131,7 +131,7 @@ void nand_cancel_job(void) {
     }
     nand_session_lost(); if (!nd.error) nd.error=ND_SESSION;ns.failed=1;
     /* A completed CPU return is not sufficient to recycle an NVMe reader. */
-    if (ns.open_mask && (!nvme_dma_retired() || !nand_context())) nd.sink_quarantined=1;
+    if (ns.open_mask && (!blk_dma_retired() || !nand_context())) nd.sink_quarantined=1;
     if (!nd.sink_quarantined && ns.mode!=PULL && ns.mode!=LPULL) {
         for (unsigned i=0;i<3;++i) if (ns.open_mask&(1u<<i)) {
             io_begin(); FRESULT r=IO(f_close(&ns.file[i]));
@@ -143,7 +143,7 @@ void nand_cancel_job(void) {
 }
 static unsigned write_file(unsigned i,const void *p,unsigned count) {
     UINT done=0;
-    if (!nand_context() || !nvme_dma_retired()) { sink_error(ND_CONTEXT);return 0; }
+    if (!nand_context() || !blk_dma_retired()) { sink_error(ND_CONTEXT);return 0; }
     io_begin();FRESULT r=IO(f_write(&ns.file[i],p,count,&done));
     ns.bytes[i]+=done;nd.file_bytes[i]=ns.bytes[i];
     if (!connected()) { nand_cancel_job();return 0; }
@@ -289,7 +289,7 @@ static unsigned verify_request(unsigned filesystem_ready) {
      * card dump of this boot against its capture CRCs. No NF access. */
     if (!ns.verifiable) return refused(ND_LADDER);
     if (!filesystem_ready) return refused(ND_IO);
-    if (!nand_context() || !nvme_dma_retired()) return refused(ND_CONTEXT);
+    if (!nand_context() || !blk_dma_retired()) return refused(ND_CONTEXT);
     nand_ftl_invalidate();
     ns.mode=VERIFY;ns.generation=cdc_generation();ns.code=ns.failed=ns.open_mask=ns.hash_file=0;
     nd.verified=nd.error=nd.hash_ticks=nd.elapsed=0;ns.ticks=ns.clock_last=ns.started=perf_clock();
@@ -403,7 +403,7 @@ static unsigned read_report(char *output,unsigned capacity) {
         fd(&o," correction=",(nd.page.status>>2)&255);fx(&o," flags=0x",nd.page.flags);fx(&o," crc32=",nd.page.crc); }
     else if (row==1) { fd(&o,"NAND GUARD before=",nd.canary_before);fd(&o," after=",nd.canary_after);fd(&o," changed=",nd.page.changed);
         fd(&o," first=",nd.changed_first);fd(&o," last=",nd.changed_last);field(&o," prefill=",nd.prefill,2);text(&o," retained_meta24=");
-        if (nd.measured&NM_META) { for (unsigned i=0;i<24;++i) num(&o,nd_observation[2048+i],2); }
+        if ((nd.measured&NM_META) && !nand_private_record(nd_observation+2048)) { for (unsigned i=0;i<24;++i) num(&o,nd_observation[2048+i],2); }
         else text(&o,"unmeasured"); }
     else if (row==2) { fd(&o,"NAND STATE profile=",nd.profile);fd(&o," stage=",nd.stage);fx(&o," pre=0x",nd.pre_status);
         fx(&o," admit=0x",nd.admission);fd(&o," admit_polls=",nd.page.admit_polls);fd(&o," complete_polls=",nd.page.complete_polls);
@@ -460,7 +460,7 @@ unsigned nand_step(char *output,unsigned capacity) {
     if (nand_scout_owned()) { scout_close(ST_OWNERSHIP,ND_LEASE);ns.job_state=0;return 0; }
     if (!connected()) { nand_cancel_job();return 0; }
     unsigned pull=ns.mode==PULL || ns.mode==LPULL;
-    if (ns.job_state!=J_DONE && (!nand_context() || (!pull && !nvme_dma_retired()))) {
+    if (ns.job_state!=J_DONE && (!nand_context() || (!pull && !blk_dma_retired()))) {
         if (!pull) sink_error(ND_CONTEXT);
         else { nd.error=ND_CONTEXT;nand_fail(ND_CONTEXT);nand_cancel_job(); }
         return 0;
@@ -528,7 +528,7 @@ unsigned nand_step(char *output,unsigned capacity) {
         /* f_close flushes and syncs; also the common exit for sink errors. */
         unsigned i=ns.close_file++;
         if (ns.open_mask&(1u<<i)) {
-            if (!nvme_dma_retired() || !nand_context()) { nd.sink_quarantined=1;ns.job_state=J_DONE;return 0; }
+            if (!blk_dma_retired() || !nand_context()) { nd.sink_quarantined=1;ns.job_state=J_DONE;return 0; }
             io_begin();FRESULT r=IO(f_close(&ns.file[i]));
             if (r) { nd.error=ns.code=ND_IO;ns.failed=1;nand_fail(ND_IO);nd.sink_quarantined=1; }
             else ns.open_mask&=~(1u<<i);

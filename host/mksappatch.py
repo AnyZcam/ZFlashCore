@@ -33,14 +33,26 @@ def crc32_u32(data):
     return zlib.crc32(data) & 0xFFFFFFFF
 MODEL_NAMES = {
     "zr": "ZR",
+    "z8": "Z8",
+    "z6iii": "Z6III",
+    "zf": "Zf",
+    "z5ii": "Z5II",
+    "z50ii": "Z50II",
+    "z9": "Z9",
 }
 VENDOR_NAMES = {
     "zr": "Nikon",
+    "z8": "Nikon",
+    "z6iii": "Nikon",
+    "zf": "Nikon",
+    "z5ii": "Nikon",
+    "z50ii": "Nikon",
+    "z9": "Nikon",
 }
 REGION_IDS = {"nor-eg": 1, "nand-nisi": 2, "dram-post-load": 3,
               "nor-test-885": 0x80000001}
 # Version of the original installed firmware. The minor number is decimal.
-FW_VERSIONS = {"zr": (1 << 16) | 10}
+FW_VERSIONS = {"zr": (1 << 16) | 10, "z8": (3 << 16) | 11, "z6iii": 2 << 16, "zf": (3 << 16) | 1, "z5ii": (1 << 16) | 10, "z9": (5 << 16) | 30}
 
 
 def model_key(model):
@@ -91,7 +103,17 @@ class Extent:
 
 EXTENTS = {
     ("zr", "nor-eg"): Extent(0x160000, 88_157_349, 0x20000, "NOR units"),
+    ("z8", "nor-eg"): Extent(0x160000, 81_807_709, 0x10000, "NOR units"),
+    ("z6iii", "nor-eg"): Extent(0x160000, 88_830_365, 0x20000, "NOR units"),
+    ("zf", "nor-eg"): Extent(0x160000, 79_144_341, 0x10000, "NOR units"),
+    ("z5ii", "nor-eg"): Extent(0x160000, 80_050_549, 0x10000, "NOR units"),
+    ("z9", "nor-eg"): Extent(0x160000, 81_823_629, 0x10000, "NOR units"),
     ("zr", "nand-nisi"): Extent(0, 27_377_664, 2048, "logical NAND pages"),
+    ("z8", "nand-nisi"): Extent(0, 15_822_848, 2048, "logical NAND pages"),
+    ("z6iii", "nand-nisi"): Extent(0, 27_389_952, 2048, "logical NAND pages"),
+    ("zf", "nand-nisi"): Extent(0, 27_254_784, 2048, "logical NAND pages"),
+    ("z5ii", "nand-nisi"): Extent(0, 27_379_712, 2048, "logical NAND pages"),
+    ("z9", "nand-nisi"): Extent(0, 17_940_480, 2048, "logical NAND pages"),
     ("zr", "nor-test-885"): Extent(885 * 0x20000, 0x20000, 0x20000, "NOR units"),
 }
 
@@ -451,8 +473,8 @@ def main(argv=None):
             parser.exit(1, f"{parser.prog}: {e}\n")
         return
     parser = argparse.ArgumentParser(description=__doc__, epilog="To combine v6 files: mksappatch.py --bundle OUTPUT MEMBER [MEMBER ...]")
-    parser.add_argument("--vendor", default=None, help="device vendor string")
-    parser.add_argument("--model", required=True, help="device model string (e.g. ZR)")
+    parser.add_argument("--vendor", default=None, help="camera vendor string (default: Nikon)")
+    parser.add_argument("--model", required=True, help="camera model string (e.g. ZR, Z8, Z6III, Zf, Z5II, Z50II)")
     parser.add_argument("--region", required=True, choices=("nor-eg", "nand-nisi", "nor-test-885"))
     parser.add_argument("--fw-version", help="override firmware version u32 (hex 0x... or decimal; default: model pin)")
     parser.add_argument("--vendor-pkg", default=None, metavar="HASH",
@@ -463,14 +485,14 @@ def main(argv=None):
     mode.add_argument("--out", type=Path, help="output file (default: patched input with .zplugin suffix)")
     mode.add_argument("--check", type=Path, help="verify and simulate an existing patch")
     parser.add_argument("--nfp-preimages", type=Path, metavar="COMBINATIONS.JSON",
-                        help="optional recipe catalog preimage check")
+                        help="also verify every NFP catalog preimage against the Z8 original EG")
     args = parser.parse_args(argv)
     if args.check is None:
         if args.patched is None:
             parser.error("building requires --patched")
         args.out = output_path(args.out) if args.out else args.patched.with_suffix(HOST_SUFFIX)
-    if args.nfp_preimages and args.region != "nor-eg":
-        parser.error("--nfp-preimages requires --region nor-eg")
+    if args.nfp_preimages and (model_key(args.model), args.region) != ("z8", "nor-eg"):
+        parser.error("--nfp-preimages requires --model z8 --region nor-eg")
     try:
         fw_version = resolve_fw_version(args.model, args.fw_version)
         vendor_str = default_vendor(args.model) if args.vendor is None else args.vendor

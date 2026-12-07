@@ -1,7 +1,7 @@
 #ifndef PAYLOAD_ICACHE_H
 #define PAYLOAD_ICACHE_H
 #include <stdint.h>
-/* Scoped instruction-cache window for M1, whose bring-up leaves
+/* Scoped instruction-cache window for ZR/Z8, whose bring-up leaves
  * SCTLR_EL3.I clear and whose bounded waits are counted at that rate.
  *
  *     uint64_t window=icache_window_open();
@@ -18,8 +18,8 @@
  * open returns 0 and changes nothing when the boot did not prove the probe
  * context, when M or C is set, or when I is already set (a nested window).
  * close(0) is a no-op, so SCTLR_EL3 is written only by a matched pair.
- * Native test builds
- * compile both calls away. -DPAYLOAD_NO_ICACHE_WINDOW does the same on M1. */
+ * Z6III (bring-up already enabled the I-cache) and the native test build
+ * compile both calls away. -DPAYLOAD_NO_ICACHE_WINDOW does the same on ZR/Z8. */
 #if defined(PAYLOAD_MILESTONE_C) && defined(__aarch64__) && !defined(USB_HOST_TEST) && !defined(PAYLOAD_NO_ICACHE_WINDOW)
 uint64_t icache_window_open(void);
 void icache_window_close(uint64_t saved);

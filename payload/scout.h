@@ -1,5 +1,5 @@
-#ifndef ZFLASH_SCOUT_H
-#define ZFLASH_SCOUT_H
+#ifndef Z6III_SCOUT_H
+#define Z6III_SCOUT_H
 #include "nand_private.h"
 enum { SQ_NONE,SQ_NEW,SQ_REPLAY,SQ_RECORD,SQ_STATUS,SQ_REFUSED,SQ_BUSY };
 static inline struct scout_record *scout_slot(unsigned slot) {

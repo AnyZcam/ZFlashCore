@@ -144,11 +144,23 @@ uint32_t patch_model_compat_id(const char *model) {
         return 0;
     if (str_eq(model, "ZR"))
         return 1u;
+    if (str_eq(model, "Z8"))
+        return 2u;
+    if (str_eq(model, "Z6III"))
+        return 3u;
+    if (str_eq(model, "Zf"))
+        return 4u;
+    if (str_eq(model, "Z5II"))
+        return 5u;
+    if (str_eq(model, "Z50II"))
+        return 6u;
+    if (str_eq(model, "Z9"))
+        return 7u;
     return 0;
 }
 /* Gate 0 (Metadata Gate): cheap structural sanity + vendor/model/firmware fit
  * against the device identity. region, region_bytes, and package digest are
- * NOT device-fit gate criteria. */
+ * NOT camera-fit gate criteria. */
 int patch_header_metadata_check(const struct patch_header *h, uint64_t file_size,
                                 const struct patch_identity *device) {
     if (memcmp(h->magic, PATCH_MAGIC, sizeof h->magic) || h->version != PATCH_FORMAT_V6 ||

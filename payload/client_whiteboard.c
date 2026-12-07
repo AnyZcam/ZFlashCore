@@ -30,14 +30,13 @@ const struct build_identity sapp_build_identity __attribute__((used,section(".cl
                        (SAPP_BUILD_INPUTS_VALID ? SAPP_BUILD_FLAG_INPUTS_VALID : 0u) |
                        (PAYLOAD_DEV_EXTRACT ? SAPP_BUILD_FLAG_DEV_EXTRACT : 0u) |
                        (PAYLOAD_TEXT_SHELL ? SAPP_BUILD_FLAG_TEXT_SHELL : 0u) |
-                       (PAYLOAD_USB_WCID ? SAPP_BUILD_FLAG_WCID : 0u) |
-                       (SAPP_BUILD_RELEASE ? SAPP_BUILD_FLAG_RELEASE : 0u)),
+                       (PAYLOAD_USB_WCID ? SAPP_BUILD_FLAG_WCID : 0u)),
     .profile = SAPP_BUILD_PROFILE,
     .utc_epoch = SAPP_BUILD_UTC_EPOCH,
     .git_sha1 = SAPP_BUILD_GIT_BYTES,
     .inputs_sha256 = SAPP_BUILD_INPUTS_BYTES,
     .utc_iso = SAPP_BUILD_UTC_STR,
-    .model = SAPP_BUILD_DISPLAY_MODEL,
+    .model = PAYLOAD_MODEL_NAME,
 };
 
 static struct published_whiteboard whiteboard;
@@ -231,7 +230,8 @@ unsigned whiteboard_encode(unsigned view,void *out,unsigned capacity) {
         p[2]=whiteboard.flash_legs.mode;
         p[3]=(whiteboard.flash_legs.active ? 1u : 0u) |
              (whiteboard.flash.touched ? 2u : 0u) |
-             ((whiteboard.latches & WB_CANCEL) ? 4u : 0u);
+             ((whiteboard.latches & WB_CANCEL) ? 4u : 0u) |
+             (whiteboard.flash.flags & SAP1_FLASH_FLAG_FORCE);
 #elif PAYLOAD_FLASH_SCRATCH_TRIAL
         p[2]=0;
         p[3]=(whiteboard.flash.touched ? 2u : 0u) |

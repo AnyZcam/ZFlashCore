@@ -1,5 +1,5 @@
-#ifndef ZFLASH_NAND_MODEL_H
-#define ZFLASH_NAND_MODEL_H
+#ifndef Z6III_NAND_MODEL_H
+#define Z6III_NAND_MODEL_H
 #include <stdint.h>
 struct nand_model_state {
     unsigned enabled,accesses,writes,commands,profile_writes,read_polls,admit_polls;

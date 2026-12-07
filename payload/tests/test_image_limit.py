@@ -11,14 +11,21 @@ from pathlib import Path
 
 PAYLOAD = Path(__file__).resolve().parents[1]
 CAP = 0x50000
+sys.path.insert(0, str(PAYLOAD))
+from verify_build import ELF
 
 
 def check(folder):
     build = json.loads((folder / 'build.json').read_text())
     model = build['model']
-    assert build['variant'] == 'N' and model in ('zr', 'alt')
+    assert build['variant'] == 'N' and model in ('zr', 'z8', 'z6iii', 'zf', 'z5ii', 'z9')
     original = (folder / build['image']).read_bytes()
     base = struct.unpack_from('<Q', original, 0x1500)[0]
+    linked_len = ELF(folder / 'build/payload.elf').addr('__image_end') - base
+    if model == 'z9':
+        assert len(original) % 4096 == 0 and len(original) == ((linked_len + 0xfff) & ~0xfff)
+    else:
+        assert len(original) == linked_len
     objects = re.findall(r'^LOAD (\S+\.o)$', (folder / 'build/payload.map').read_text(), re.M)
     assert objects
     objects = [folder / 'build' / Path(obj).name for obj in objects]
@@ -27,7 +34,7 @@ def check(folder):
         tmp = Path(name)
         elf, body, image = (tmp / ('test.' + ext) for ext in ('elf', 'bin', 'BIN'))
         for target in (CAP, CAP + 4):
-            padding = target - len(original)
+            padding = target - linked_len
             assert padding >= 0 and padding % 4 == 0
             source = '.section .info_ro,"a"\n.balign 4\n.global cap_test_tail\ncap_test_tail:\n'
             if padding:
@@ -54,6 +61,6 @@ def check(folder):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('build_outputs', nargs='+', type=Path, help='e.g. out/zr-n-framed out/alt-n-framed')
+    parser.add_argument('build_outputs', nargs='+', type=Path, help='e.g. out/zr-n-framed out/z8-n-framed')
     for output in parser.parse_args().build_outputs:
         check(output.resolve())

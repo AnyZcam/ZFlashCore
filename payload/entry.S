@@ -60,9 +60,9 @@ milestone_halt:
     .globl model_profile_string
 model_profile_string:
 #ifdef PAYLOAD_MILESTONE_A
-    .asciz "ZFlashCore M1 bringup-A LED"
+    .asciz PAYLOAD_MODEL_NAME " rev43 milestone-A LED"
 #else
-    .asciz "ZFlashCore M1 bringup-B5 USB-enum"
+    .asciz PAYLOAD_MODEL_NAME " rev43 milestone-B.5 USB-enum"
 #endif
 #endif
     .section .note.GNU-stack,"",%progbits

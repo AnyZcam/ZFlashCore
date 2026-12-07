@@ -6,7 +6,7 @@
 #include "nf_init.h"
 #include "probe.h"
 #include "shell.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "usb/internal.h"
 #include "perf.h"
 #include "platform.h"
@@ -231,7 +231,7 @@ static unsigned clock_ready(void) {
 static unsigned admit(unsigned idle,uint32_t row,uint32_t raw_nonce) {
     if (nd.magic!=0x3152444e || nd.sink_quarantined || (raw_nonce && (nd.poison || nd.quarantined))) return ND_POISON;
     if (!nf_read_ready()) return ND_CONFIG;
-    if (!idle || nd.active || shell_diag.io_active || !nvme_dma_retired() || cdc_rx_blocked() ||
+    if (!idle || nd.active || shell_diag.io_active || !blk_dma_retired() || cdc_rx_blocked() ||
         cdc_lease_diag.held_mask || cdc_lease_diag.quarantine_mask ||
         (!read_local() && !cdc_connected())) return ND_BUSY;
     if (!nand_context()) return ND_CONTEXT;

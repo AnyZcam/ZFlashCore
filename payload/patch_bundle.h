@@ -2,7 +2,7 @@
 #define SAPP_PATCH_BUNDLE_H
 #include "sappatch.h"
 
-/* Largest supported profile has EG, NISI and the unit-885 qualification extent. */
+/* Supported bundles carry EG, NISI, plus one spare slot for future extents. */
 #define PATCH_MAX_MEMBERS 3u
 struct patch_envelope {
     uint8_t magic[8];
@@ -33,7 +33,7 @@ struct patch_bundle {
     struct patch_member members[PATCH_MAX_MEMBERS];
 };
 /* Fast metadata-only gate (Gate 0): validate envelope/member structural sanity
- * and device-fit identity (vendor string, model string, firmware u32) without
+ * and camera-fit identity (vendor string, model string, firmware u32) without
  * gating on region/region_bytes/package digest, hashing bodies, or touching media. */
 int patch_bundle_metadata_check(struct patch_bundle *, const struct patch_reader *);
 /* Run after patch_bundle_metadata_check(): resolve organizational region layout,

@@ -1,13 +1,27 @@
-#ifndef ZFLASH_NOR_H
-#define ZFLASH_NOR_H
+#ifndef Z6III_NOR_H
+#define Z6III_NOR_H
 #include <stdint.h>
 #include "model_profile.h"
 #define NOR_BASE 0x40000000u
 #define NOR_CONTROL 0x0e007000u
 #define NOR_BOUND 0x08000000u /* FACT stock software window; capacity UNKNOWN. */
+#if defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II)
+#define NOR_UNIT 0x10000u
+#define NOR_EG_END 0x05980000u /* FACT Z8 C3.11, Zf C3.01 & Z5II C1.10 R02 end (u22..u1431, 0x5820000 B). Z5II physical unit size gated via strap 0x0d151058.bit9; 0x10000 fails closed on 128 KiB silicon. */
+#elif defined(PAYLOAD_MODEL_ZR)
 #define NOR_UNIT 0x20000u
+#define NOR_EG_END 0x06400000u /* FACT ZR C1.11 R02 end (u11..u799, 0x62a0000 B). */
+#else
+#define NOR_UNIT 0x20000u
+#define NOR_EG_END 0x05980000u /* FACT Z6III C2.00 & Z9 C5.30 R02 end (u11..u715, 0x5820000 B; Z9 Micron MT35XU01G 2c:5b:1b, strap 0x0d151058.bit9=1 confirmed live). */
+#endif
 #define NOR_BOOT_END 0x160000u /* Conservative pre-MAIN policy bound (byte-addressed);
- * Units 0..10; supplied loader file ends 0xe4000. */
+ * ZR/Z6III 0..10, Z8 0..21. ZR supplied loader file ends 0xe4000. */
+struct nor_protected_range {
+    uint32_t first_unit; /* inclusive erase-unit index */
+    uint32_t end_unit;   /* exclusive erase-unit index */
+    const char *label;   /* human-readable warning label */
+};
 #define NOR_DATA_MAX 512u
 #define NOR_SHELL_DATA_MAX 32u
 enum nor_result { NOR_OK, NOR_ARGUMENT, NOR_BUS, NOR_TIMEOUT, NOR_CANCEL,
@@ -24,6 +38,7 @@ extern struct nor_diagnostics nor_diag;
 int nor_span(uint32_t off, uint32_t len);
 #ifndef PAYLOAD_NOR_READONLY
 int nor_danger(uint32_t unit);
+const char *nor_danger_label(uint32_t unit);
 #endif
 int nor_read(uint32_t off, void *bytes, uint32_t len);
 int nor_stream_read(uint32_t off, void *bytes, uint32_t len);

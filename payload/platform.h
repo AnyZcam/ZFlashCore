@@ -1,5 +1,5 @@
-#ifndef ZFLASH_PLATFORM_H
-#define ZFLASH_PLATFORM_H
+#ifndef Z6III_PLATFORM_H
+#define Z6III_PLATFORM_H
 #include <stdint.h>
 #include "model_profile.h"
 void platform_dots(unsigned count);

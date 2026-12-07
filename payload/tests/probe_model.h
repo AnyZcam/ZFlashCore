@@ -1,5 +1,5 @@
-#ifndef ZFLASH_PROBE_MODEL_H
-#define ZFLASH_PROBE_MODEL_H
+#ifndef Z6III_PROBE_MODEL_H
+#define Z6III_PROBE_MODEL_H
 #include <stdint.h>
 void probe_model_reset(void);
 void probe_model_abort(unsigned access, unsigned fnv);

@@ -2,9 +2,10 @@
 #define SAPP_CPU_ZR_H
 #include "model_profile.h"
 
-/* SMP secondary-core release on ZR Milestone C (C2 dev) and Milestone N
- * (parallel flash-both worker + dev arrival proof). Hardware AArch64 only. */
-#if defined(PAYLOAD_MODEL_ZR) && defined(PAYLOAD_MILESTONE_C) && \
+/* SMP secondary-core release on ZR, Z8, Z6III, Zf, Z5II, and Z9 Milestone C/N
+ * (parallel flash-both / mixed-patch worker + dev arrival proof). Hardware AArch64 only. */
+#if (defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)) && \
+    defined(PAYLOAD_MILESTONE_C) && \
     !defined(USB_HOST_TEST) && !defined(NOR_HOST_TEST) && \
     (PAYLOAD_DEV_EXTRACT || PAYLOAD_FLASH_FILE)
 #define ZR_SMP 1
@@ -12,7 +13,7 @@
 #define ZR_SMP 0
 #endif
 
-/* Interactive `cpu info` / `cpu kick [1|2|3]` shell verb on ZR dev builds. */
+/* Interactive `cpu info` / `cpu kick [1|2|3]` shell verb on ZR/Z8/Z6III dev builds. */
 #if ZR_SMP && PAYLOAD_DEV_EXTRACT
 #define ZR_CPU_PROOF 1
 #else

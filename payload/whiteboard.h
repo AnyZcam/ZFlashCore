@@ -51,8 +51,7 @@ enum {
     SAPP_BUILD_FLAG_INPUTS_VALID = 1u << 2,
     SAPP_BUILD_FLAG_DEV_EXTRACT  = 1u << 3,
     SAPP_BUILD_FLAG_TEXT_SHELL   = 1u << 4,
-    SAPP_BUILD_FLAG_WCID         = 1u << 5,
-    SAPP_BUILD_FLAG_RELEASE      = 1u << 6
+    SAPP_BUILD_FLAG_WCID         = 1u << 5
 };
 enum {
     SAPP_PROFILE_OTHER = 0,
@@ -86,7 +85,7 @@ struct published_whiteboard {
 #endif
 #if PAYLOAD_FLASH_SCRATCH_TRIAL || SAPP_WB_LEGS
     /* Append-only flash/leg RAM tail. All existing SAP1 and EP0 view offsets are fixed. */
-    struct { uint32_t unit, attempt, failures, verified; uint8_t kind, phase, touched; } flash;
+    struct { uint32_t unit, attempt, failures, verified; uint8_t kind, phase, touched, flags; } flash;
 #endif
 #if SAPP_WB_LEGS
     /* Appended per-leg progress tail for dual-leg `flash both` and patch apply/revert. */

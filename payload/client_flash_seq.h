@@ -3,7 +3,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II)
+#define FLASH_GROUP_BYTES 65536u
+#else
 #define FLASH_GROUP_BYTES 131072u
+#endif
 #define FLASH_NOR_PAGE 256u
 #define FLASH_LPAGE 2048u
 enum flash_phase { FS_ERASE, FS_SCAN, FS_BLANK, FS_PROGRAM, FS_COMPARE, FS_LWRITE, FS_LREAD };

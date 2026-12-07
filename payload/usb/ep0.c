@@ -56,6 +56,41 @@ static const uint8_t config_descriptor[] = {
 static const uint8_t qualifier_descriptor[] = {10,6,USB_BCD_MINOR,2,0xef,2,1,64,1,0};
 static const uint8_t language_descriptor[] = {4,3,9,4};
 _Static_assert(sizeof config_descriptor == CONFIG_LENGTH, "configuration total size");
+#if PAYLOAD_USB_SS
+#define SS_CONFIG_LENGTH (CONFIG_LENGTH + 18)
+static const uint8_t ss_device_descriptor[] = {
+    18,1,0x00,0x03,0xef,2,1,9,9,0x12,1,0,0,2,0,0,0,1
+};
+static const uint8_t ss_config_descriptor[] = {
+    9,2,SS_CONFIG_LENGTH,0,LAST_INTERFACE+1,1,0,0xc0,0,
+    8,11,0,2,2,2,1,0,              /* IAD: CDC ACM, interfaces 0/1 */
+    9,4,0,0,1,2,2,1,0,
+    5,0x24,0,0x10,1,               /* CDC 1.10 Header */
+    5,0x24,1,0,1,                  /* Call Management: no modem, data IF1 */
+    4,0x24,2,2,                    /* ACM: line coding/state/serial state */
+    5,0x24,6,0,1,                  /* Union: control0 -> data1 */
+    7,5,0x83,3,16,0,9,             /* notification IN, FIFO1, MPS=16 */
+    6,0x30,0,0,16,0,               /* SS Companion: bMaxBurst=0, 16 B/interval */
+    9,4,1,0,2,0x0a,0,0,0,
+    7,5,0x81,2,0,4,0,              /* bulk IN, FIFO2, MPS=1024 */
+    6,0x30,0,0,0,0,                /* SS Companion: bMaxBurst=0, no streams */
+    7,5,0x02,2,0,4,0,              /* bulk OUT, FIFO0, MPS=1024 */
+    6,0x30,0,0,0,0,                /* SS Companion: bMaxBurst=0, no streams */
+#if PAYLOAD_USB_WCID
+    9,4,WCID_IF,0,0,0xff,0,0,0     /* WinUSB status, EP0 only */
+#endif
+};
+#if !PAYLOAD_USB_WCID
+static const uint8_t ss_bos_descriptor[] = {
+    5,15,22,0,2,                   /* BOS: wTotalLength=22, 2 caps */
+    7,16,2,0x02,0,0,0,             /* USB 2.0 Extension: LPM capable */
+    10,16,3,0,0x0e,0,1,0,0,0       /* SuperSpeed Dev Cap: FS/HS/SS, U1/U2=0 */
+};
+_Static_assert(sizeof ss_bos_descriptor == 22, "SS BOS total size");
+#endif
+_Static_assert(sizeof ss_device_descriptor == 18, "SS device descriptor size");
+_Static_assert(sizeof ss_config_descriptor == SS_CONFIG_LENGTH, "SS configuration total size");
+#endif
 #else
 static const uint8_t device_descriptor[] = {
     18, 1, 0x00, 0x02, 0, 0, 0, 64, 0x09, 0x12, 0x01, 0x00,
@@ -69,6 +104,19 @@ static const uint8_t qualifier_descriptor[] = {10, 6, 0, 2, 0, 0, 0, 64, 1, 0};
 static const uint8_t language_descriptor[] = {4, 3, 9, 4};
 _Static_assert(sizeof device_descriptor == 18, "device descriptor size");
 _Static_assert(sizeof config_descriptor == 18, "configuration total size");
+#if PAYLOAD_USB_SS
+static const uint8_t ss_device_descriptor[] = {
+    18, 1, 0x00, 0x03, 0, 0, 0, 9, 0x09, 0x12, 0x01, 0x00,
+    0x00, 0x01, 0, 0, 0, 1
+};
+static const uint8_t ss_bos_descriptor[] = {
+    5, 15, 22, 0, 2,
+    7, 16, 2, 0x02, 0, 0, 0,
+    10, 16, 3, 0, 0x0e, 0, 1, 0, 0, 0
+};
+_Static_assert(sizeof ss_device_descriptor == 18, "SS device descriptor size");
+_Static_assert(sizeof ss_bos_descriptor == 22, "SS BOS total size");
+#endif
 
 #define LAST_INTERFACE 0u
 #endif
@@ -76,7 +124,11 @@ _Static_assert(sizeof config_descriptor == 18, "configuration total size");
 int usb_ep0_arm(void) {
     if (usb.ep[0].active || usb.ep[1].active) return usb_fail(USB_E_TRANSFER);
     usb_diag.row = 90;
+#if PAYLOAD_USB_SS
+    if (!usb_is_ss()) usb_delay(1000); /* Z9 MAIN 0x40c6ef40: skip 1ms delay on SS/SS+. */
+#else
     usb_delay(1000); /* FACT HS/FS SETUP-arm delay; initial speed99 also. */
+#endif
     usb.mem.cpu[USB_STATUS_OFF] = 0;
     usb_state(EP0_SETUP); usb.status_ready = 0;
     return usb_start(0, USB_SETUP_OFF, 8, 0x823);
@@ -171,6 +223,25 @@ static int descriptor(unsigned value, unsigned index, unsigned length) {
     if (value == 0x03ee && !index) return reply(wcid_string, sizeof wcid_string, length, 0);
 #endif
     if (number || index) return EP0_CANCEL(USB_CANCEL_REQUEST);
+#if PAYLOAD_USB_SS
+    if (usb_is_ss()) {
+        switch (type) {
+        case 1: return reply(ss_device_descriptor, sizeof ss_device_descriptor, length, 0);
+#ifdef USB_SHELL
+        case 2: return reply(ss_config_descriptor, sizeof ss_config_descriptor, length, 0);
+#else
+        case 2: return reply(config_descriptor, sizeof config_descriptor, length, 0);
+#endif
+        case 3: return reply(language_descriptor, sizeof language_descriptor, length, 0);
+#if PAYLOAD_USB_WCID
+        case 15: return reply(wcid_ss_bos, sizeof wcid_ss_bos, length, 0);
+#else
+        case 15: return reply(ss_bos_descriptor, sizeof ss_bos_descriptor, length, 0);
+#endif
+        default: return EP0_CANCEL(USB_CANCEL_REQUEST); /* USB3: STALL qualifier/other-speed. */
+        }
+    }
+#endif
 #ifdef USB_SHELL
     if (type == 2 || type == 7) {
         uint8_t config[sizeof config_descriptor];
@@ -183,7 +254,13 @@ static int descriptor(unsigned value, unsigned index, unsigned length) {
 #endif
     switch (type) {
 #if PAYLOAD_USB_WCID
+#if PAYLOAD_USB_SS
+    case 15: return reply(wcid_ss_bos, sizeof wcid_ss_bos, length, 0);
+#else
     case 15: return reply(wcid_bos, sizeof wcid_bos, length, 0);
+#endif
+#elif PAYLOAD_USB_SS
+    case 15: return reply(ss_bos_descriptor, sizeof ss_bos_descriptor, length, 0);
 #endif
     case 1: return reply(device_descriptor, sizeof device_descriptor, length, 0);
     case 2: return reply(config_descriptor, sizeof config_descriptor, length, 0);
@@ -230,6 +307,16 @@ static int setup_request(const uint8_t *s) {
         return EP0_CANCEL(USB_CANCEL_CLASS_REQUEST); /* SEND_BREAK, encapsulated commands unsupported. */
     }
 #endif
+#if PAYLOAD_USB_SS
+    /* USB 3.0 SET_SEL (0x00/0x30): 6-byte OUT data stage (Z9 MAIN 0x40c6f160). */
+    if (request_type == 0x00 && request == 0x30) {
+        if (!usb_is_ss() || value || index || length != 6)
+            return EP0_CANCEL(USB_CANCEL_REQUEST);
+        usb.pending = ACTION_SEL; usb_state(EP0_DATA_OUT);
+        /* DWC3 requires MPS-aligned OUT TRB (USB_CTRL_CAP=1024 = 2*512). */
+        return usb_start(0, USB_CTRL_OFF, USB_CTRL_CAP, 0x853);
+    }
+#endif
     /* No other supported OUT-data request. Reject BEFORE ever arming control DMA,
      * including wLength>0x400, class/vendor/test or reserved recipient bits. */
     if (!(request_type & 0x80) && length) return EP0_CANCEL(USB_CANCEL_REQUEST);
@@ -245,6 +332,11 @@ static int setup_request(const uint8_t *s) {
         break;
 #endif
     case 0x8006: return descriptor(value, index, length);
+#if PAYLOAD_USB_SS
+    case 0x0031: /* USB 3.0 SET_ISOCH_DELAY (Z9 MAIN 0x40c6f168..0x40c6f190). */
+        if (!usb_is_ss() || index || length) break;
+        return 0;
+#endif
     case 0x0005: /* SET_ADDRESS: FACT controller write BEFORE status stage. */
         if (value > 127 || index || length || usb.configuration) break;
         usb_rmw(DCFG, 0xfffffc07, value << 3); usb_barrier();
@@ -334,14 +426,14 @@ int usb_ep0_event(const struct usb_event *event) {
         if (phase == 2) {
             if (bank != usb.status_in) return EP0_CANCEL(USB_CANCEL_STATUS_DIRECTION);
             if (usb.state == EP0_DATA_IN || usb.state == EP0_WAIT_STATUS
-#ifdef USB_SHELL
+#if defined(USB_SHELL) || PAYLOAD_USB_SS
                 || usb.state == EP0_DATA_OUT
 #endif
             ) {
                 usb.status_ready = 1;
                 return start_status(); /* waits for data complete if necessary */
             }
-#ifdef USB_SHELL
+#if defined(USB_SHELL) || PAYLOAD_USB_SS
         } else if (phase == 1 && (bank != !usb.status_in || !usb.three_stage)) {
 #else
         } else if (phase == 1 && (bank != 1 || !usb.three_stage)) {
@@ -377,13 +469,27 @@ int usb_ep0_event(const struct usb_event *event) {
     case EP0_SETUP:
         if (bank || residual) return usb_fail(USB_E_TRANSFER);
         return setup_request(event->setup);
-#ifdef USB_SHELL
+#if defined(USB_SHELL) || PAYLOAD_USB_SS
     case EP0_DATA_OUT:
-        if (bank || usb.pending != ACTION_LINE || USB_CTRL_CAP - residual != 7 ||
+        if (bank) return usb_fail(USB_E_TRANSFER);
+#if PAYLOAD_USB_SS
+        if (usb.pending == ACTION_SEL) {
+            if (USB_CTRL_CAP - residual != 6) return EP0_CANCEL(USB_CANCEL_REQUEST);
+            /* U1/U2 init disabled in DCTL -> param=0 per Z9 MAIN 0x40c6f8f8 / Linux dwc3. */
+            USB_TRY(usb_dgcmd(2, 0));
+            usb_state(EP0_WAIT_STATUS);
+            return start_status();
+        }
+#endif
+#ifdef USB_SHELL
+        if (usb.pending != ACTION_LINE || USB_CTRL_CAP - residual != 7 ||
             !cdc_line_valid(event->data)) return EP0_CANCEL(USB_CANCEL_LINE_DATA);
         memcpy(cdc_pending_line, event->data, 7);
         usb_state(EP0_WAIT_STATUS);
         return start_status();
+#else
+        return usb_fail(USB_E_TRANSFER);
+#endif
 #endif
     case EP0_DATA_IN:
         if (bank != 1) return usb_fail(USB_E_TRANSFER);

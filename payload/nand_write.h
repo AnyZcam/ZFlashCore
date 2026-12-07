@@ -1,5 +1,5 @@
-#ifndef ZFLASH_NAND_WRITE_H
-#define ZFLASH_NAND_WRITE_H
+#ifndef Z6III_NAND_WRITE_H
+#define Z6III_NAND_WRITE_H
 #include "nand_private.h"
 /* Unused tail of the existing private reservation. No new DMA/BSS region. */
 #define NW_STATE_OFFSET 0x3630u

@@ -52,15 +52,29 @@ int usb_command(unsigned bank, unsigned command, unsigned parameter) {
     uint32_t command_begin=perf_extra_start();
 #endif
     usb_diag.row = 104;
+#if PAYLOAD_USB_SS
+    /* Z9 MAIN 0x40c70934..0x40c70a94: skip USB2PHY save/clear/restore on SS/SS+. */
+    unsigned ss = usb_is_ss();
+    uint32_t saved = 0;
+    if (!ss) {
+        saved = usb_read(USB2PHY);
+        usb_write(USB2PHY, saved & 0xfffffebf); /* FACT initial99 and all FS/HS. */
+    }
+#else
     uint32_t saved = usb_read(USB2PHY);
     usb_write(USB2PHY, saved & 0xfffffebf); /* FACT initial99 and all FS/HS. */
+#endif
     if (command == 6) {
         uint32_t link = usb_read(DSTS), run = usb_read(DCTL);
         if ((link & 0x003c0000) && (run & 0x80000000))
             usb_rmw(DCTL, 0xdfff1e1e, 0x100);
     }
     uint32_t word = (parameter << 16) | command | 0x400;
-    if (command == 8) word |= 0x800;
+    if (command == 8
+#if PAYLOAD_USB_SS
+        || (command == 5 && ss)
+#endif
+    ) word |= 0x800;
     if (usb_read(DCTL) & 0x80000000) word |= 0x100;
     usb_diag.row = 110; usb_diag.command = word;
     usb_barrier(); usb_write(EPCMD(bank), word); usb_barrier();
@@ -79,7 +93,11 @@ int usb_command(unsigned bank, unsigned command, unsigned parameter) {
     else if (value & 0xf000) result = usb_fail(USB_E_COMMAND_STATUS);
     usb_barrier();
     /* FACT restore the saved value, including on every error path. */
+#if PAYLOAD_USB_SS
+    if (!ss) { usb_write(USB2PHY, saved); usb_barrier(); }
+#else
     usb_write(USB2PHY, saved); usb_barrier();
+#endif
 #ifdef USB_SHELL
     perf_extra_add(PX_USB_COMMAND,command_begin);
 #endif
@@ -94,6 +112,29 @@ int usb_param_command(unsigned bank, unsigned cmd, unsigned parameter,
     (void)usb_read(PAR0(bank)); (void)usb_read(PAR1(bank)); (void)usb_read(PAR2(bank));
     return usb_command(bank, cmd, parameter);
 }
+#if PAYLOAD_USB_SS
+int usb_dgcmd(unsigned command, uint32_t parameter) {
+    /* Z9 MAIN 0x40c70afc..0x40c70bc0: device generic command (DGCMDPAR/DGCMD). */
+    if (usb_diag.failure) return -(int)usb_diag.failure;
+    usb_write(DGCMDPAR, parameter);
+    uint32_t word = (command & 0xffu) | 0x400u;
+    if (usb_read(DCTL) & 0x80000000u) word |= 0x100u;
+    usb_diag.command = word;
+    usb_barrier(); usb_write(DGCMD, word); usb_barrier();
+    uint32_t value = 0;
+    for (unsigned i = 0; i < 1000u; ++i) {
+        value = usb_read(DGCMD);
+        usb_diag.wait_samples = i + 1;
+        if (!(value & 0x400u)) break;
+        usb_delay(10);
+    }
+    usb_diag.command_result = value;
+    if (value & 0x400u) return usb_fail(USB_E_COMMAND_TIMEOUT);
+    if (value & 0xf000u) return usb_fail(USB_E_COMMAND_STATUS);
+    usb_barrier();
+    return 0;
+}
+#endif
 int usb_ep_config(unsigned bank, unsigned action) {
     /* FACT rows79/80,122/123: control type0, FIFO0, event flags0x500. */
     return usb_param_command(bank, 1, 0, (action << 30) | (usb.mps << 3),
@@ -145,7 +186,11 @@ int usb_end(unsigned bank) {
     return 0;
 }
 void usb_no_lpm(void) {
+#if PAYLOAD_USB_SS
+    if (!usb_is_ss()) usb_rmw(USB2PHY, 0xfffffeff, 0);
+#else
     usb_rmw(USB2PHY, 0xfffffeff, 0);
+#endif
     usb_rmw(DCFG, 0xffbfffff, 0);
     usb_barrier();
 }
@@ -165,7 +210,11 @@ int usb_core_configure(void) {
     usb_rmw(GCTL, 0x00060dc7, 0x30c02000);
     usb_rmw(GUCTL1, 0xfeff87ff, 0x01000000);
     usb_rmw(DCFG, 0xffc1ffff, 0x001e0000);
+#if PAYLOAD_USB_SS
+    usb_rmw(DCFG, 0xffbffc00, 4); /* SuperSpeed 5 Gbit/s (DEVSPD=4 -> 0x001e0804). */
+#else
     usb_rmw(DCFG, 0xffbffc00, 0); /* FACT (R&~7)|0 then &ffbffc07: public2/internal1. */
+#endif
     usb_rmw(DEVTEN, 0x0000c1a0, 0x0000025f);
     usb_barrier();
     usb_diag.row = 77;
@@ -242,25 +291,67 @@ static int device_event(uint32_t word) {
         return usb_ep0_reset();
     case 2: {
         ++usb_diag.connects; usb_diag.row = 121;
-        unsigned speed = usb_read(DSTS) & 7;
+        uint32_t dsts = usb_read(DSTS);
+#if defined(PAYLOAD_MODEL_Z9) && !defined(USB_HOST_TEST)
+        z9_bisect_diag.conn_dsts = dsts;
+#endif
+        unsigned speed = dsts & 7;
+#if PAYLOAD_USB_SS
+        if (speed == 0 || speed == 1) {
+            usb.speed = speed == 0 ? 1 : 0; usb.mps = 64;
+        } else if (speed == 4 || speed == 5) {
+            usb.speed = speed == 4 ? 2 : 3; usb.mps = 512;
+        } else {
+            return usb_fail(USB_E_SPEED);
+        }
+        usb_diag.speed = usb.speed; usb_diag.mps = usb.mps;
+        USB_TRY(usb_ep_config(0, 2)); USB_TRY(usb_ep_config(1, 2));
+        if (usb_is_ss()) {
+            /* Z9 MAIN 0x40c6e5a0..0x40c6e5e8: keep U1/U2 disabled, suspend USB2PHY. */
+            usb_rmw(DCTL, 0xe0fff5ffu & 0xdfff1e1eu, 0);
+            if (!(usb_read(USB2PHY) & 0x40)) usb_rmw(USB2PHY, 0xffffffff, 0x40);
+        } else {
+            usb_rmw(DCTL, 0xe0ffffffu & 0xdfff1e1eu, 0);
+            if (!(usb_read(USB3PIPE) & 0x20000)) usb_rmw(USB3PIPE, 0xffffffff, 0x20000);
+        }
+#else
         if (speed != 0 && speed != 1) return usb_fail(USB_E_SPEED);
         usb.speed = speed == 0 ? 1 : 0; usb.mps = 64;
         usb_diag.speed = usb.speed; usb_diag.mps = usb.mps;
         USB_TRY(usb_ep_config(0, 2)); USB_TRY(usb_ep_config(1, 2));
         usb_rmw(DCTL, 0xe0ffffff & 0xdfff1e1e, 0);
         if (!(usb_read(USB3PIPE) & 0x20000)) usb_rmw(USB3PIPE, 0xffffffff, 0x20000);
+#endif
         usb_barrier(); return 0;
     }
     case 3:
-        /* INFERENCE USB2-only policy: resume the selected PHY on ON/RESUME.
-         * No speculative USB3 link requests or remote wake are generated. */
         if (((word >> 16) & 15) != 0 && ((word >> 16) & 15) != 15) return 0;
+#if PAYLOAD_USB_SS
+        /* Z9 MAIN 0x40c6d928 / 0x40c718c4: resume active PHY on U0/On or Resume. */
+        if (usb_is_ss() || (word & 0x100000u)) {
+            if (usb_read(USB3PIPE) & 0x20000) usb_rmw(USB3PIPE, 0xfffdffff, 0);
+            usb_barrier(); return 0;
+        }
+#endif
         /* fall through */
     case 4:
+#if PAYLOAD_USB_SS
+        if (usb_is_ss()) {
+            if (usb_read(USB3PIPE) & 0x20000) usb_rmw(USB3PIPE, 0xfffdffff, 0);
+            usb_barrier(); return 0;
+        }
+#endif
         if (usb_read(USB2PHY) & 0x40) usb_rmw(USB2PHY, 0xffffffbf, 0);
         usb_barrier(); return 0;
     case 5: return usb_fail(USB_E_HIBERNATION);
     case 6:
+#if PAYLOAD_USB_SS
+        /* Z9 MAIN 0x40c6d9ac..0x40c6d9d0: suspend active PHY on Suspend event. */
+        if (usb_is_ss()) {
+            if (!(usb_read(USB3PIPE) & 0x20000)) usb_rmw(USB3PIPE, 0xffffffff, 0x20000);
+            usb_barrier(); return 0;
+        }
+#endif
         if (!(usb_read(USB2PHY) & 0x40)) usb_rmw(USB2PHY, 0xffffffff, 0x40);
         usb_barrier(); return 0;
     case 9: case 11: return usb_fail(USB_E_CONTROLLER);
@@ -308,9 +399,12 @@ static int pump_one(void) {
             }
             /* Stream DMA is owned until CDC releases the completed slot;
              * event acknowledgement cannot make that buffer reusable. */
-            if (bank == 3 && !usb.ep[bank].stream)
-                for (unsigned i = 0; i < 512; ++i)
+            if (bank == 3 && !usb.ep[bank].stream) {
+                unsigned copy = usb.ep[bank].mps;
+                if (copy > sizeof event.data) copy = sizeof event.data;
+                for (unsigned i = 0; i < copy; ++i)
                     event.data[i] = usb.mem.cpu[USB_BOUNCE_OFF + bank*4096 + i];
+            }
         }
 #endif
         if (bank < 2 && ((event.word[0] >> 6) & 15) == 1) {
@@ -322,7 +416,7 @@ static int pump_one(void) {
 #endif
             if (bank == 0 && usb.state == EP0_SETUP)
                 for (unsigned i = 0; i < 8; ++i) event.setup[i] = usb.mem.cpu[i];
-#ifdef USB_SHELL
+#if defined(USB_SHELL) || PAYLOAD_USB_SS
             if (bank == 0 && usb.state == EP0_DATA_OUT)
                 for (unsigned i = 0; i < 7; ++i) event.data[i] = usb.mem.cpu[USB_CTRL_OFF + i];
 #endif

@@ -1,5 +1,5 @@
-#ifndef ZFLASH_NAND_FTL_H
-#define ZFLASH_NAND_FTL_H
+#ifndef Z6III_NAND_FTL_H
+#define Z6III_NAND_FTL_H
 #include "nand.h"
 #include "nand_write.h"
 

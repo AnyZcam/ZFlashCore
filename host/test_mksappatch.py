@@ -166,12 +166,12 @@ class PatchTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "vendor mismatch"):
             patch.verify_patch(self.path, "ZR", self.region, self.vendor_pkg, self.old, vendor="Other")
         with self.assertRaisesRegex(ValueError, "model mismatch"):
-            patch.verify_patch(self.path, "M2", "nor-eg", self.vendor_pkg, self.old, fw_version=0x0001000A, vendor="Nikon")
+            patch.verify_patch(self.path, "Z8", "nor-eg", self.vendor_pkg, self.old)
         with self.assertRaisesRegex(ValueError, "region id mismatch"):
             patch.verify_patch(self.path, "ZR", "nor-eg", self.vendor_pkg, self.old)
 
-        # Future multi-model strings and optional --vendor-pkg work cleanly.
-        for model_str in ("M1", "M2", "M4-custom"):
+        # Future multi-model strings (Zf, Z50II, custom) and optional --vendor-pkg work cleanly.
+        for model_str in ("Z6III", "Zf", "Z5II", "Z50II", "Z9"):
             p = Path(self.tmp.name) / f"{model_str}.zplugin"
             s = patch.build_verified(p, model_str, "nor-eg", None, self.old, self.new,
                                      fw_version=0x00020001, vendor="Nikon")
@@ -251,6 +251,11 @@ class PatchTest(unittest.TestCase):
 
     def test_fw_version_override_cli_and_api(self):
         self.assertEqual(patch.FW_VERSIONS["zr"], 0x0001000A)
+        self.assertEqual(patch.FW_VERSIONS["z8"], 0x0003000B)
+        self.assertEqual(patch.FW_VERSIONS["z6iii"], 0x00020000)
+        self.assertEqual(patch.FW_VERSIONS["zf"], 0x00030001)
+        self.assertEqual(patch.FW_VERSIONS["z5ii"], 0x0001000A)
+        self.assertEqual(patch.FW_VERSIONS["z9"], 0x0005001E)
         original, candidate = self.path.parent / "stock.bin", self.path.parent / "candidate.bin"
         original.write_bytes(self.old)
         candidate.write_bytes(self.new)
@@ -303,6 +308,94 @@ class PatchTest(unittest.TestCase):
         old_member.write_bytes(old_raw)
         with self.assertRaisesRegex(ValueError, "invalid member"):
             patch.build_bundle([old_member], self.path.parent / "old_bundle.zplugin")
+
+    def test_z6iii_eg_nisi_extents_and_bundle(self):
+        self.assertEqual(patch.EXTENTS[("z6iii", "nor-eg")],
+                         patch.Extent(0x160000, 88_830_365, 0x20000, "NOR units"))
+        self.assertEqual(patch.EXTENTS[("z6iii", "nand-nisi")],
+                         patch.Extent(0, 27_389_952, 2048, "logical NAND pages"))
+        eg_old = b"\xaa" * 0x20000
+        eg_new = b"Z6EG" + eg_old[4:]
+        li_old = b"\x55" * 4096
+        li_new = li_old[:2048] + b"Z6LI" + li_old[2052:]
+        eg_path = self.path.parent / "z6iii-eg.zplugin"
+        li_path = self.path.parent / "z6iii-nisi.zplugin"
+        bundle_path = self.path.parent / "z6iii-bundle.zplugin"
+        eg_sum = patch.build_verified(eg_path, "z6iii", "nor-eg", None, eg_old, eg_new)
+        li_sum = patch.build_verified(li_path, "z6iii", "nand-nisi", None, li_old, li_new)
+        self.assertEqual((eg_sum.model, eg_sum.firmware, eg_sum.units), ("Z6III", 0x00020000, {11}))
+        self.assertEqual((li_sum.model, li_sum.firmware, li_sum.units), ("Z6III", 0x00020000, {1}))
+        patch.build_bundle([eg_path, li_path], bundle_path)
+        braw = bundle_path.read_bytes()
+        self.assertEqual(braw[:16], b"ZPLUGIN\0\x07\x00\x80\x00\x18\x00\x00\x00")
+        self.assertEqual(int.from_bytes(braw[16:20], "little"), 0x00020000)
+        self.assertEqual(braw[64:96], b"Z6III" + bytes(27))
+
+    def test_zf_eg_nisi_extents_and_bundle(self):
+        self.assertEqual(patch.EXTENTS[("zf", "nor-eg")],
+                         patch.Extent(0x160000, 79_144_341, 0x10000, "NOR units"))
+        self.assertEqual(patch.EXTENTS[("zf", "nand-nisi")],
+                         patch.Extent(0, 27_254_784, 2048, "logical NAND pages"))
+        eg_old = b"\xaa" * 0x10000
+        eg_new = b"ZFEG" + eg_old[4:]
+        li_old = b"\x55" * 4096
+        li_new = li_old[:2048] + b"ZFLI" + li_old[2052:]
+        eg_path = self.path.parent / "zf-eg.zplugin"
+        li_path = self.path.parent / "zf-nisi.zplugin"
+        bundle_path = self.path.parent / "zf-bundle.zplugin"
+        eg_sum = patch.build_verified(eg_path, "zf", "nor-eg", None, eg_old, eg_new)
+        li_sum = patch.build_verified(li_path, "zf", "nand-nisi", None, li_old, li_new)
+        self.assertEqual((eg_sum.model, eg_sum.firmware, eg_sum.units), ("Zf", 0x00030001, {22}))
+        self.assertEqual((li_sum.model, li_sum.firmware, li_sum.units), ("Zf", 0x00030001, {1}))
+        patch.build_bundle([eg_path, li_path], bundle_path)
+        braw = bundle_path.read_bytes()
+        self.assertEqual(braw[:16], b"ZPLUGIN\0\x07\x00\x80\x00\x18\x00\x00\x00")
+        self.assertEqual(int.from_bytes(braw[16:20], "little"), 0x00030001)
+        self.assertEqual(braw[64:96], b"Zf" + bytes(30))
+
+    def test_z5ii_eg_nisi_extents_and_bundle(self):
+        self.assertEqual(patch.EXTENTS[("z5ii", "nor-eg")],
+                         patch.Extent(0x160000, 80_050_549, 0x10000, "NOR units"))
+        self.assertEqual(patch.EXTENTS[("z5ii", "nand-nisi")],
+                         patch.Extent(0, 27_379_712, 2048, "logical NAND pages"))
+        eg_old = b"\xaa" * 0x10000
+        eg_new = b"Z5EG" + eg_old[4:]
+        li_old = b"\x55" * 4096
+        li_new = li_old[:2048] + b"Z5LI" + li_old[2052:]
+        eg_path = self.path.parent / "z5ii-eg.zplugin"
+        li_path = self.path.parent / "z5ii-nisi.zplugin"
+        bundle_path = self.path.parent / "z5ii-bundle.zplugin"
+        eg_sum = patch.build_verified(eg_path, "z5ii", "nor-eg", None, eg_old, eg_new)
+        li_sum = patch.build_verified(li_path, "z5ii", "nand-nisi", None, li_old, li_new)
+        self.assertEqual((eg_sum.model, eg_sum.firmware, eg_sum.units), ("Z5II", 0x0001000A, {22}))
+        self.assertEqual((li_sum.model, li_sum.firmware, li_sum.units), ("Z5II", 0x0001000A, {1}))
+        patch.build_bundle([eg_path, li_path], bundle_path)
+        braw = bundle_path.read_bytes()
+        self.assertEqual(braw[:16], b"ZPLUGIN\0\x07\x00\x80\x00\x18\x00\x00\x00")
+        self.assertEqual(int.from_bytes(braw[16:20], "little"), 0x0001000A)
+        self.assertEqual(braw[64:96], b"Z5II" + bytes(28))
+
+    def test_z9_eg_nisi_extents_and_bundle(self):
+        self.assertEqual(patch.EXTENTS[("z9", "nor-eg")],
+                         patch.Extent(0x160000, 81_823_629, 0x10000, "NOR units"))
+        self.assertEqual(patch.EXTENTS[("z9", "nand-nisi")],
+                         patch.Extent(0, 17_940_480, 2048, "logical NAND pages"))
+        eg_old = b"\xaa" * 0x10000
+        eg_new = b"Z9EG" + eg_old[4:]
+        li_old = b"\x55" * 4096
+        li_new = li_old[:2048] + b"Z9LI" + li_old[2052:]
+        eg_path = self.path.parent / "z9-eg.zplugin"
+        li_path = self.path.parent / "z9-nisi.zplugin"
+        bundle_path = self.path.parent / "z9-bundle.zplugin"
+        eg_sum = patch.build_verified(eg_path, "z9", "nor-eg", None, eg_old, eg_new)
+        li_sum = patch.build_verified(li_path, "z9", "nand-nisi", None, li_old, li_new)
+        self.assertEqual((eg_sum.model, eg_sum.firmware, eg_sum.units), ("Z9", 0x0005001E, {22}))
+        self.assertEqual((li_sum.model, li_sum.firmware, li_sum.units), ("Z9", 0x0005001E, {1}))
+        patch.build_bundle([eg_path, li_path], bundle_path)
+        braw = bundle_path.read_bytes()
+        self.assertEqual(braw[:16], b"ZPLUGIN\0\x07\x00\x80\x00\x18\x00\x00\x00")
+        self.assertEqual(int.from_bytes(braw[16:20], "little"), 0x0005001E)
+        self.assertEqual(braw[64:96], b"Z9" + bytes(30))
 
 
 if __name__ == "__main__":

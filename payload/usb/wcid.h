@@ -23,6 +23,17 @@ static const uint8_t wcid_bos[] = {
     0xdf,0x60,0xdd,0xd8,0x89,0x45,0xc7,0x4c,0x9c,0xd2,0x65,0x9d,0x9e,0x64,0x8a,0x9f,
     0,0,3,6, sizeof wcid_os2,0, WCID_VENDOR_CODE,0
 };
+#if PAYLOAD_USB_SS
+static const uint8_t wcid_ss_bos[] = {
+    5,15,50,0,3,
+    7,16,2,0x02,0,0,0,
+    10,16,3,0,0x0e,0,1,0,0,0,
+    28,16,5,0,
+    0xdf,0x60,0xdd,0xd8,0x89,0x45,0xc7,0x4c,0x9c,0xd2,0x65,0x9d,0x9e,0x64,0x8a,0x9f,
+    0,0,3,6, sizeof wcid_os2,0, WCID_VENDOR_CODE,0
+};
+_Static_assert(sizeof wcid_ss_bos == 50, "WCID SS BOS wire length");
+#endif
 static const uint8_t wcid_string[] = {
     18,3, 'M',0,'S',0,'F',0,'T',0,'1',0,'0',0,'0',0, WCID_VENDOR_CODE,0
 };

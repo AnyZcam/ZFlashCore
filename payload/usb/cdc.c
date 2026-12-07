@@ -7,7 +7,11 @@
 #include "internal.h"
 #include <string.h>
 #define RX_OFF 0xe000u
+#if PAYLOAD_USB_SS
+#define RX_CAP 2048u /* 2x 1024B SS bulk packets inside 0xe000..0xf000. */
+#else
 #define RX_CAP 1024u
+#endif
 #define TX_OFF 0xf000u
 #define TX_CAP 4096u
 _Static_assert(USB_STATUS_OFF + 16 <= RX_OFF && RX_OFF + RX_CAP <= TX_OFF &&

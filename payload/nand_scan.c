@@ -2,7 +2,7 @@
 #include "nand_scan.h"
 #include "nf_init.h"
 #include "shell.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "usb/internal.h"
 #include "perf.h"
 #include <string.h>
@@ -32,7 +32,7 @@ static void next(void) {
 unsigned nand_scan_start(uint32_t nonce,unsigned idle) {
     if (!nonce) return ND_SYNTAX;
     if (!idle || ns.job_state || ns.scout_running || nd.active || shell_diag.io_active ||
-        !nvme_dma_retired() || cdc_rx_blocked() || cdc_lease_diag.held_mask ||
+        !blk_dma_retired() || cdc_rx_blocked() || cdc_lease_diag.held_mask ||
         cdc_lease_diag.quarantine_mask || !cdc_connected()) return ND_BUSY;
     if (!nf_read_ready()) return ND_CONFIG;
     if (!nand_context()) return ND_CONTEXT;

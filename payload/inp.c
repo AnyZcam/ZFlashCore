@@ -8,8 +8,8 @@
 #include <stddef.h>
 #include <string.h>
 
-#ifndef PAYLOAD_MODEL_ZR
-#error "inp.c requires a configured target model profile"
+#if (defined(PAYLOAD_MODEL_ZR) + defined(PAYLOAD_MODEL_Z8)) != 1
+#error "inp.c requires exactly one of PAYLOAD_MODEL_ZR or PAYLOAD_MODEL_Z8"
 #endif
 
 /* GPIO bank 3 & bank 4 MMIO addresses (masked writes: mask[31:16] | val[15:0]).
@@ -81,7 +81,11 @@ _Static_assert((INP_PFR4_SETUP & (1u << (6 + 16))) == 0,
 #define INP_HS_SLICES       1000u
 #define INP_HS_SLICE_US     250u  /* 250 ms bounded 3.3 Opcode-2 reply wait */
 
+#ifdef PAYLOAD_MODEL_Z8
+#define INP_DIAL_COUNT      4u
+#else
 #define INP_DIAL_COUNT      2u
+#endif
 
 #define INP_REG_SNAPSHOT_N  21u
 
@@ -98,13 +102,23 @@ static const uint8_t k_op1_frame[INP_FRAME_BYTES] = {
     0x72, 0x00, 0x00, 0x00,
     /* [0x24..0xfb] zero-filled by C static initializer; [0xfc..0xff] trailer */
     [0xfc] = 0x01, [0xfd] = 0x01, [0xfe] = 0x00, [0xff] = 0x3f
+#else /* PAYLOAD_MODEL_Z8 */
+    /* [0x00..0x07] Class=1, Ch=1, Len=0x001c */
+    0x01, 0x01, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x00,
+    /* [0x08..0x23] Opcode=1, Ver=2, "03.11.b0", "Z 8", tag=0x6c */
+    0x01, 0x02, 0x00, 0x00,
+    0x30, 0x33, 0x2e, 0x31, 0x31, 0x2e, 0x62, 0x30, 0x00, 0x00, 0x00, 0x00,
+    0x5a, 0x20, 0x38, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x6c, 0x00, 0x00, 0x00,
+    /* [0x24..0xfb] zero-filled by C static initializer; [0xfc..0xff] trailer */
+    [0xfc] = 0x01, [0xfd] = 0x01, [0xfe] = 0x00, [0xff] = 0x0b
 #endif
 };
 
 _Static_assert(sizeof(k_op1_frame) == INP_FRAME_BYTES, "Opcode-1 frame must be 256B");
 
 /* Class 2 / Subtype 1 switch-bit converter table (zr-input-map.json: 87 rows,
- * model input map). Non-zero frag[frag_off] sets (1u << bit_pos)
+ * z8-input-map.json: 83 rows). Non-zero frag[frag_off] sets (1u << bit_pos)
  * in sw[word_idx]. */
 struct inp_sw_map {
     uint8_t frag_off;
@@ -156,12 +170,12 @@ static const struct inp_sw_map k_sw_map[] = {
     { 0x3du, 2u, 13u }, /* SW2 0x00002000 ID_SW2_FN3 (ZR DISP/Fn3) */
     { 0x3eu, 2u, 12u }, /* SW2 0x00001000 ID_SW2_FN4 */
     { 0x41u, 0u, 22u }, /* SW0 0x00400000 ID_SW0_FLASH */
-    { 0x43u, 1u, 15u }, /* SW1 0x00008000 ID_SW1_MENU (alt; unpop on ZR) */
+    { 0x43u, 1u, 15u }, /* SW1 0x00008000 ID_SW1_MENU (Z8 MENU; unpop on ZR) */
     { 0x44u, 1u,  1u }, /* SW1 0x00000002 ID_SW1_PLAY */
     { 0x45u, 1u, 14u }, /* SW1 0x00004000 ID_SW1_DELETE */
     { 0x46u, 1u,  6u }, /* SW1 0x00000040 ID_SW1_HELP */
     { 0x47u, 1u,  7u }, /* SW1 0x00000080 ID_SW1_INFO */
-    { 0x48u, 1u, 10u }, /* SW1 0x00000400 ID_SW1_I (ZR Menu/i; alt) */
+    { 0x48u, 1u, 10u }, /* SW1 0x00000400 ID_SW1_I (ZR Menu/i; Z8 i) */
     { 0x49u, 1u,  5u }, /* SW1 0x00000020 ID_SW1_PROTECT */
     { 0x4au, 1u,  0u }, /* SW1 0x00000001 ID_SW1_OK */
     { 0x4bu, 1u,  3u }, /* SW1 0x00000008 ID_SW1_ZOOM */
@@ -171,9 +185,9 @@ static const struct inp_sw_map k_sw_map[] = {
     { 0x50u, 2u, 23u }, /* SW2 0x00800000 ID_SW2_WIFI */
     { 0x51u, 2u, 22u }, /* SW2 0x00400000 ID_SW2_MAP */
     { 0x52u, 2u, 21u }, /* SW2 0x00200000 ID_SW2_ACTION */
-    { 0x53u, 2u, 20u }, /* SW2 0x00100000 ID_SW2_DISP (alt) */
+    { 0x53u, 2u, 20u }, /* SW2 0x00100000 ID_SW2_DISP (Z8 DISP) */
     { 0x54u, 2u, 19u }, /* SW2 0x00080000 ID_SW2_FEATURE */
-    { 0x55u, 2u, 18u }, /* SW2 0x00040000 ID_SW2_BLANK_0x00040000u (alt) */
+    { 0x55u, 2u, 18u }, /* SW2 0x00040000 ID_SW2_BLANK_0x00040000u (Z8 Focus) */
     { 0x58u, 1u,  4u }, /* SW1 0x00000010 ID_SW1_LIVEVIEW */
     { 0x5cu, 1u,  9u }, /* SW1 0x00000200 ID_SW1_BLANK_0x00000200u */
     { 0x5du, 0u, 29u }, /* SW0 0x20000000 ID_SW0_RELEASE_HALF_VPOS */
@@ -466,6 +480,10 @@ static void inp_decode_if_c2s1(const uint8_t *rx) {
     g_inp.sw[2] = sw[2];
     g_inp.dial[0] = (int8_t)frag[0x0bu];
     g_inp.dial[1] = (int8_t)frag[0x0cu];
+#ifdef PAYLOAD_MODEL_Z8
+    g_inp.dial[2] = (int8_t)frag[0x5fu];
+    g_inp.dial[3] = (int8_t)frag[0x60u];
+#endif
     g_inp.pv_lever = frag[0x57u];
 #ifdef PAYLOAD_MODEL_ZR
     g_inp.zoom_lever = frag[0x12u];

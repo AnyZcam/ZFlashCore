@@ -54,7 +54,7 @@ SECTIONS {
     __probe_scratch_end = (__payload_base + 0x21000);
     ASSERT(!SIZEOF(.ftl_code_c) || (ADDR(.ftl_code_c)>=__bss_end && ADDR(.ftl_code_c)+SIZEOF(.ftl_code_c)<=__probe_scratch_start),
            "FTL code C overlaps BSS or probe scratch")
-    /* Reservation inventory: RUNLOG.md + pinned nvme_bringup.S.
+    /* Reservation inventory: RUNLOG.md + pinned z6iii_nvme_b.S.
      * Includes entire zeroed areas, not merely the active queue contents. */
     __nvme_ident_start = 0x80001da00; __nvme_ident_end = 0x80001fa00;
     __nvme_queues_start = 0x80016c000; __nvme_queues_end = 0x800172000;
@@ -80,7 +80,7 @@ SECTIONS {
         *nf_init.o(.text* .rodata*) *nand_job.o(.text* .rodata*) *nand_scan.o(.text* .rodata*) *nand_write.o(.text* .rodata*) *(.ftl_code_u) *nand_ftl.o(.text*) *sappatch.o(.text* .rodata*) *sha256.o(.text* .rodata*) *shell_ff.o(.text* .rodata*)
         *inp.o(.text* .rodata*) *inp_glue.o(.text* .rodata*)
         *(.info_code) *(.info_ro)
-        . = DEFINED(__zr_profile) ? ALIGN(4) : .;
+        . = (DEFINED(__zr_profile) || DEFINED(__z8_profile) || DEFINED(__z6iii_profile) || DEFINED(__zf_profile) || DEFINED(__z5ii_profile) || DEFINED(__z9_profile)) ? ALIGN(4) : .;
     } :code
     __image_end = SIZEOF(.usb_fast) ? ADDR(.usb_fast)+SIZEOF(.usb_fast) : __low_image_end;
     /* Former NOR staging range. A separate buffer keeps foreground reads away
@@ -100,19 +100,19 @@ SECTIONS {
      * by the guarded first-read ladder, not by this reservation assertion. */
     .nand_memory (__nand_base) (NOLOAD) : {
         __nand_dma_start = .; KEEP(*(.nand_memory));
-        . = DEFINED(__zr_profile) ? __nand_dma_start+0x10000 : .; __nand_dma_end = .;
+        . = (DEFINED(__zr_profile) || DEFINED(__z8_profile) || DEFINED(__z6iii_profile) || DEFINED(__zf_profile) || DEFINED(__z5ii_profile) || DEFINED(__z9_profile)) ? __nand_dma_start+0x10000 : .; __nand_dma_end = .;
     } :nand_dma
     /* Separate whole-unit CPU staging. Never lend/alias the NAND arena or
      * USB RX slots; no active DMA owns this buffer. No file-image growth. */
     .nor_upload (__payload_base + __sapp_nor_offset) (NOLOAD) : {
         __nor_upload_start = .; KEEP(*(.nor_upload));
-        . = DEFINED(__zr_profile) ? __nor_upload_start+__sapp_nor_bytes : .; __nor_upload_end = .;
+        . = (DEFINED(__zr_profile) || DEFINED(__z8_profile) || DEFINED(__z6iii_profile) || DEFINED(__zf_profile) || DEFINED(__z5ii_profile) || DEFINED(__z9_profile)) ? __nor_upload_start+__sapp_nor_bytes : .; __nor_upload_end = .;
     } :nor_stage
     ASSERT(!DEFINED(__shell_profile) || SIZEOF(.nor_upload)==__sapp_nor_bytes,
            "NOR upload reservation changed")
     ASSERT((__nor_upload_start>=__nand_dma_end || __nor_upload_end<=__nand_dma_start) && __nor_upload_start>=__usb_dma_end &&
            __nor_upload_start>=__image_end,"NOR staging overlaps existing allocations")
-    __loader_reserved_start = 0x800000000; __loader_reserved_end = DEFINED(__zr_profile) ? 0x80000ec88 : 0x800400000;
+    __loader_reserved_start = 0x800000000; __loader_reserved_end = (DEFINED(__zr_profile) || DEFINED(__z8_profile) || DEFINED(__z6iii_profile) || DEFINED(__zf_profile) || DEFINED(__z5ii_profile) || DEFINED(__z9_profile)) ? 0x80000ec88 : 0x800400000;
     ASSERT(!DEFINED(__shell_profile) || (__nand_dma_start==__nand_base && __nand_dma_end==__nand_base+0x10000),
            "NAND arena size or position changed")
     ASSERT((__nand_dma_end<=__usb_dma_start || __usb_dma_end<=__nand_dma_start) &&
@@ -147,7 +147,7 @@ SECTIONS {
            "USB overlaps NVMe queues/identify/log/read memory")
     __sapp_destination = __payload_base;
     __sapp_header_offset = 0x1500; __sapp_body_offset = 0x1600;
-    __sapp_discriminator = DEFINED(__zr_profile) ? 6 : 4;
+    __sapp_discriminator = DEFINED(__z9_profile) ? 1 : DEFINED(__z5ii_profile) ? 7 : DEFINED(__zf_profile) ? 3 : DEFINED(__z8_profile) ? 2 : DEFINED(__zr_profile) ? 6 : 4;
     ASSERT(__payload_base >= __loader_reserved_end && __payload_base >= __nvme_ident_end &&
            __payload_base >= __nvme_queues_end, "image overlaps stock low data")
     ASSERT((__nor_upload_end <= __nvme_log_start || __nor_upload_start >= __nvme_log_end) &&
@@ -160,12 +160,17 @@ SECTIONS {
            "SAPP or storage reservation overlaps stock NVMe PRP area")
     ASSERT(__nor_upload_end<=__zr_display_fb_start || __usb_dma_start>=__zr_display_fb_end,
            "USB or NOR reservation overlaps ZR display framebuffer")
-    /* Secondary core EL3 stack (16KiB) and shared 4x128KiB EG ring (ZR N only;
-     * NOLOAD, zero file growth, clear of USB DMA, NOR upload, FB, NVMe PRP, NAND). */
+    /* Secondary core EL3 stack (16KiB), SD ADMA2 table (4KiB on Zf), and
+     * shared 4xNOR_UNIT EG ring (NOLOAD, zero file growth, clear of all arenas). */
     .cpu1_stack (__payload_base + 0x540000) (NOLOAD) : {
         __cpu1_stack_bottom = .;
-        . = (DEFINED(__zr_profile) && DEFINED(__milestone_n)) ? __cpu1_stack_bottom + 0x4000 : .;
+        . = ((DEFINED(__zr_profile) || DEFINED(__z8_profile) || DEFINED(__z6iii_profile) || DEFINED(__zf_profile) || DEFINED(__z5ii_profile) || DEFINED(__z9_profile)) && DEFINED(__milestone_n)) ? __cpu1_stack_bottom + 0x4000 : .;
         __cpu1_stack_top = .;
+    } :NONE
+    .sd_adma (__payload_base + 0x544000) (NOLOAD) : {
+        __sd_adma_start = .;
+        KEEP(*(.sd_adma));
+        __sd_adma_end = .;
     } :NONE
     .flash_eg_ring (__payload_base + 0x550000) (NOLOAD) : {
         __flash_eg_ring_start = .;
@@ -176,6 +181,11 @@ SECTIONS {
            __cpu1_stack_bottom >= __nor_upload_end &&
            (__cpu1_stack_bottom >= __nand_dma_end || __cpu1_stack_top <= __nand_dma_start)),
            "CPU1 stack misaligned or overlaps existing reservations")
+    ASSERT(!SIZEOF(.sd_adma) || ((__sd_adma_start & 0xfff) == 0 &&
+           SIZEOF(.sd_adma) <= 0x1000 &&
+           __sd_adma_start >= __cpu1_stack_top && __sd_adma_end <= __flash_eg_ring_start &&
+           __sd_adma_start >= __nor_upload_end),
+           "SD ADMA2 table misaligned or overlaps existing reservations")
     ASSERT(!SIZEOF(.flash_eg_ring) || ((__flash_eg_ring_start & 0xfff) == 0 &&
            __flash_eg_ring_start >= __cpu1_stack_top && __flash_eg_ring_start >= __nor_upload_end &&
            (__flash_eg_ring_start >= __nand_dma_end || __flash_eg_ring_end <= __nand_dma_start) &&

@@ -43,7 +43,7 @@ unsigned platform_nand_arena_probe(void) {
 #endif
 static void delay(unsigned n) { while (n--) __asm__ volatile("" ::: "memory"); }
 /* Same delay loop as A. ZR uses 3 iterations/requested us (~1.27us of loop
- * work at the reported 2.36M/s). No counter assumptions.
+ * work at the reported 2.36M/s); Z6III retains 1000. No counter assumptions.
  * Instruction/MMIO overhead is additional; a different cache/clock state
  * invalidates the estimate. Chunking bounds multiplication and B.5 LED
  * service latency in polling waits without changing protocol delay floors. */

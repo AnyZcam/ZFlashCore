@@ -1,0 +1,280 @@
+--- a/client_framed.c
++++ b/client_framed.c
+@@ -2,6 +2,7 @@
+ #include "client_framed.h"
+ #include "whiteboard.h"
+ #include "client_dispatch.h"
++#include "pull_perf.h"
+ #include "crc32.h"
+ #include "usb/cdc.h"
+ #include <string.h>
+@@ -223,6 +224,15 @@
+     s.ready=1; link_to(d->dir==SAP1_DIR_H2D ? SAP1_LINK_BODY_RX : SAP1_LINK_BODY_TX);
+     send(SAP1_K_RESP,SAP1_R_READY_STREAM,s.id,raw ? 16 : 32);
+ }
++static PULL_CODE void pull_fin(unsigned id, unsigned code, unsigned op, unsigned phase,
++                               int detail, uint32_t job, unsigned n) {
++    if (code == SAP1_OK && op == SAP1_OP_CARD_PULL && n == 36) {
++        _Static_assert(SAP1_FIN_COMMON+36+PERF_PULL_BYTES <= SAP1_TEXT_MAX, "PUL1 fits FIN");
++        uint8_t *p = OUT + SAP1_FIN_COMMON;
++        n += perf_pull_encode(p+n, get32(p+20));
++    }
++    fin(id, code, op, phase, detail, job, n);
++}
+ static void complete(void) {
+     const struct patch_whiteboard *j=&whiteboard_get()->job;
+     unsigned result=s.result,extra=0;
+@@ -256,7 +266,7 @@
+         cdc_poweroff_fin_bytes=PRE+SAP1_FIN_COMMON;
+     }
+ #endif
+-    fin(s.id,result,s.op,s.owns ? s.phase : 0,s.owns ? j->error : 0,s.owns ? j->job_serial : 0,extra);
++    pull_fin(s.id,result,s.op,s.owns ? s.phase : 0,s.owns ? j->error : 0,s.owns ? j->job_serial : 0,extra);
+     s.id=s.op=s.owns=s.ready=s.consent=s.sealed=s.phase=0;
+ }
+ static void drive(int nested) {
+--- a/link.ld
++++ b/link.ld
+@@ -51,6 +51,13 @@
+         *scout_report.o(.text* .rodata*)
+         . = ALIGN(4); } :code
+     __probe_scratch_start = (__payload_base + 0x20000);
++    /* File-backed alignment gap in this diagnostic image only. Leave
++     * the production BSS, image extent and controller code in place. */
++    .pull_perf_text : ALIGN(8) { *(.pull_perf_text) } :code
++    .pull_perf_state : ALIGN(8) { *(.pull_perf_state) } :data
++    ASSERT(ADDR(.pull_perf_text)>=ADDR(.ftl_code_c)+SIZEOF(.ftl_code_c) &&
++           ADDR(.pull_perf_state)+SIZEOF(.pull_perf_state)<=__probe_scratch_start,
++           "pull diagnostics overlap FTL code or operator scratch")
+     __probe_scratch_end = (__payload_base + 0x21000);
+     ASSERT(!SIZEOF(.ftl_code_c) || (ADDR(.ftl_code_c)>=__bss_end && ADDR(.ftl_code_c)+SIZEOF(.ftl_code_c)<=__probe_scratch_start),
+            "FTL code C overlaps BSS or probe scratch")
+--- a/perf.c
++++ b/perf.c
+@@ -1,6 +1,8 @@
+ #include "perf.h"
+ #include "usb/internal.h"
+ #include "crc32.h"
++#include "pull_perf.h"
++#include "client_framed.h"
+ #include <string.h>
+ volatile struct perf_diagnostics perf_diag;
+ volatile struct perf_extra_diagnostics perf_extra_diag;
+@@ -93,3 +95,108 @@
+     if (!active->elapsed) active->flags|=PF_NO_CLOCK;
+     active=0; extra=0;
+ }
++
++/* A sealed SAP1 pull exclusively owns the two FIFO IN slots; their
++ * physical starting index can alternate between consecutive requests. */
++static struct {
++    uint32_t sequence, waiting, wait_at, misses, high;
++    uint32_t commit_count, submit_count, chunks, bytes;
++    uint32_t queued_at[2], last_commit, dma_at, last_done;
++    uint32_t card_usb, card_usb_calls, slot_wait, queued, submit, dma;
++} pull __attribute__((section(".pull_perf_state")));
++
++static PULL_CODE int pull_active(void) {
++    const volatile struct perf_record *r = &perf_diag.transfer;
++    return sap1_operation() == SAP1_OP_CARD_PULL && r->status == 1 &&
++           r->sequence == pull.sequence && r->generation == cdc_generation();
++}
++
++PULL_CODE void perf_pull_begin(unsigned mode, unsigned total) {
++    perf_begin(mode, total);
++    if (sap1_operation() == SAP1_OP_CARD_PULL) {
++        memset(&pull, 0, sizeof pull);
++        pull.sequence = perf_diag.transfer.sequence;
++    }
++}
++
++PULL_CODE FRESULT perf_pull_read(FIL *file, void *buffer, UINT size, UINT *actual) {
++    if (!pull_active()) return f_read(file, buffer, size, actual);
++    const volatile struct perf_record *r = &perf_diag.transfer;
++    uint32_t ticks = r->ticks[PF_USB], calls = r->calls[PF_USB];
++    FRESULT result = f_read(file, buffer, size, actual);
++    pull.card_usb += r->ticks[PF_USB] - ticks;
++    pull.card_usb_calls += r->calls[PF_USB] - calls;
++    return result;
++}
++
++PULL_CODE uint8_t *perf_pull_reserve(void) {
++    uint8_t *buffer = cdc_tx_reserve();
++    if (pull_active()) {
++        if (!buffer) {
++            ++pull.misses;
++            if (!pull.waiting) {
++                pull.wait_at = perf_clock();
++                pull.waiting = 1;
++            }
++        } else if (pull.waiting) {
++            pull.slot_wait += perf_clock() - pull.wait_at;
++            pull.waiting = 0;
++        }
++    }
++    return buffer;
++}
++
++PULL_CODE void perf_pull_commit(unsigned bytes) {
++    cdc_tx_commit(bytes);
++    if (!pull_active()) return;
++    pull.last_commit = perf_clock();
++    pull.queued_at[pull.commit_count++ & 1] = pull.last_commit;
++    unsigned occupied = pull.commit_count - pull.chunks;
++    if (occupied > pull.high) pull.high = occupied;
++}
++
++PULL_CODE int perf_pull_submit(unsigned bank, unsigned offset, unsigned bytes) {
++    if (!pull_active()) return usb_stream_start(bank, offset, bytes);
++    uint32_t start = perf_clock();
++    int result = usb_stream_start(bank, offset, bytes);
++    if (!result) {
++        pull.dma_at = perf_clock();
++        pull.submit += pull.dma_at - start;
++        pull.queued += start - pull.queued_at[pull.submit_count++ & 1];
++    }
++    return result;
++}
++
++PULL_CODE void perf_pull_complete(unsigned bank, unsigned bytes) {
++    if (bank == 2 && pull_active()) {
++        pull.last_done = perf_clock();
++        pull.dma += pull.last_done - pull.dma_at;
++        ++pull.chunks;
++        pull.bytes += bytes;
++    }
++    cdc_stream_complete(bank, bytes);
++}
++
++PULL_CODE unsigned perf_pull_encode(uint8_t *out, unsigned bytes) {
++    const volatile struct perf_record *r = &perf_diag.transfer;
++    if (pull.sequence != r->sequence || r->status != 2 ||
++        r->generation != cdc_generation() || r->bytes != bytes) return 0;
++    uint32_t flags = r->flags, drain = pull.chunks ? pull.last_done - pull.last_commit : 0;
++    uint32_t meta = r->ticks[PF_META] + r->ticks[PF_CLOSE];
++    if (pull.commit_count != pull.chunks || pull.submit_count != pull.chunks ||
++        pull.bytes != bytes || pull.chunks != r->calls[PF_READ] || pull.chunks != r->calls[PF_CRC] ||
++        pull.waiting || pull.card_usb > r->ticks[PF_READ] || pull.card_usb > r->ticks[PF_USB] ||
++        (uint64_t)pull.dma + pull.submit > r->elapsed ||
++        (uint64_t)r->ticks[PF_READ] + r->ticks[PF_CRC] + pull.slot_wait + drain + meta > r->elapsed)
++        flags |= PF_ACCOUNTING;
++    const uint32_t words[] = {
++        0x314c5550u, r->tick_hz, r->elapsed, flags, r->ticks[PF_READ], pull.card_usb,
++        r->ticks[PF_CRC], r->ticks[PF_COPY], pull.slot_wait, pull.queued, pull.submit,
++        pull.dma, drain, r->ticks[PF_USB], meta, r->calls[PF_READ], pull.card_usb_calls,
++        r->calls[PF_CRC], pull.misses, pull.high, pull.chunks, pull.bytes, r->crc_hardware
++    };
++    _Static_assert(sizeof words == PERF_PULL_BYTES, "PUL1 wire size");
++    for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i)
++        for (unsigned j = 0; j < 4; ++j) *out++ = (uint8_t)(words[i] >> (8*j));
++    return sizeof words;
++}
+--- a/perf.h
++++ b/perf.h
+@@ -34,6 +34,7 @@
+ void perf_total(unsigned total);
+ void perf_add(unsigned stage, uint32_t begin);
+ void perf_finish(unsigned status, unsigned bytes); /* 2 done / 3 failed */
++#define PERF_PULL_BYTES (23u * 4u)
+ /* Use the existing PRF clock and stage definitions for a developer FL-0 run.
+  * Its retrospective result is separate from the last stream/hash records. */
+ #if PAYLOAD_DEV_EXTRACT && PAYLOAD_SAP1 && (defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8))
+--- /dev/null
++++ b/pull_perf.h
+@@ -0,0 +1,16 @@
++#ifndef SAPP_PULL_PERF_H
++#define SAPP_PULL_PERF_H
++#include "perf.h"
++#include "ff.h"
++
++/* Keep the call ABI and stack of the existing caller. These hooks are
++ * reached after configuration, at the original foreground/stream calls. */
++#define PULL_CODE __attribute__((section(".pull_perf_text"), noinline))
++void perf_pull_begin(unsigned mode, unsigned total);
++FRESULT perf_pull_read(FIL *file, void *buffer, UINT size, UINT *actual);
++uint8_t *perf_pull_reserve(void);
++void perf_pull_commit(unsigned bytes);
++int perf_pull_submit(unsigned bank, unsigned offset, unsigned bytes);
++void perf_pull_complete(unsigned bank, unsigned bytes);
++unsigned perf_pull_encode(uint8_t *out, unsigned bytes);
++#endif
+--- a/shell.c
++++ b/shell.c
+@@ -23,6 +23,7 @@
+ #include "patch_job.h"
+ #endif
+ #include "perf.h"
++#include "pull_perf.h"
+ #include "icache.h"
+ #ifdef PAYLOAD_MILESTONE_C
+ #include "platform.h"
+@@ -714,7 +715,7 @@
+     sh.xf_mode = mode; sh.xf_total = sh.xf_left = (unsigned)size;
+     sh.xf_used = sh.xf_written = sh.xf_age = sh.xf_wire = sh.xf_block = 0;
+     sh.xf_crc = UINT32_MAX;
+-    perf_begin(mode,sh.xf_total);
++    perf_pull_begin(mode,sh.xf_total);
+     sh.job = mode == RECEIVE ? (sh.skip_lf ? XF_EOL : XF_CHECK) : XF_OPEN;
+ }
+ static void xfer_start(char *arg, unsigned mode) {
+@@ -831,7 +832,7 @@
+     } else if (sh.job == XF_SEND || sh.job == XF_CRC) {
+         if (!sh.xf_left) { sh.job = XF_CLOSE; return; }
+         unsigned want = sh.xf_left > CDC_STREAM_CHUNK ? CDC_STREAM_CHUNK : sh.xf_left;
+-        uint8_t *buffer=sh.job==XF_SEND ? cdc_tx_reserve() : nor_dump_buffer;
++        uint8_t *buffer=sh.job==XF_SEND ? perf_pull_reserve() : nor_dump_buffer;
+         if (!buffer) return;
+ #ifndef PAYLOAD_NO_NOR
+         if (sh.xf_mode==NOR_SEND) {
+@@ -859,12 +860,12 @@
+             perf_nor_end(begin,usb_begin); sh.n_pos+=n; sh.xf_crc=crc; r=FR_OK;
+         } else
+ #endif
+-            r = PERF(PF_READ,IO(f_read(&sh.file, buffer, want, &n)));
++            r = PERF(PF_READ,IO(perf_pull_read(&sh.file, buffer, want, &n)));
+         if (sh.generation!=cdc_generation() || !cdc_connected()) return;
+         if (r || n != want) { xfer_error(r ? r : 102,"read"); return; }
+         if (sh.xf_mode!=NOR_SEND) sh.xf_crc = PERF(PF_CRC,chunk_crc(sh.xf_crc, buffer, n));
+         sh.xf_left -= n; sh.xf_age = 0;
+-        if (sh.job == XF_SEND) cdc_tx_commit(n);
++        if (sh.job == XF_SEND) perf_pull_commit(n);
+     } else if (sh.job == XF_SYNC) {
+         if (excess_rx()) { xfer_error(101,"excess-data"); return; }
+ #if !defined(PAYLOAD_NO_NOR) && !defined(PAYLOAD_NOR_READONLY)
+--- a/usb/bulk.c
++++ b/usb/bulk.c
+@@ -3,7 +3,8 @@
+  * FACT bank numbers differ from logical endpoint enable bits on this target.
+  */
+ #include "internal.h"
++#include "pull_perf.h"
+ #include "../platform.h"
+ #include <string.h>
+ 
+ static unsigned changing, target_configuration;
+@@ -144,5 +145,5 @@
+     if (ep->stream && usb.configuration && !changing && !ep->halted)
+-        cdc_stream_complete(bank,actual);
++        perf_pull_complete(bank,actual);
+     else if (bank == 3 && usb.configuration && !changing && !ep->halted)
+         cdc_receive(event->data, actual);
+     return 0;
+--- a/usb/cdc.c
++++ b/usb/cdc.c
+@@ -5,6 +5,7 @@
+ /* Original CDC-ACM transport. Queue memory is CPU-owned, outside all DMA
+  * slots. No heap, spinning producer, storage calls or application callbacks. */
+ #include "internal.h"
++#include "pull_perf.h"
+ #include <string.h>
+ #define RX_OFF 0xe000u
+ #define RX_CAP 1024u
+@@ -210,7 +211,7 @@
+         USB_TRY(usb_data_start(2, n, 1));
+     } else if (cdc_connected() && tx_have && tx_state[tx_send]==2 && !usb.ep[2].active && !usb.ep[2].halted) {
+         tx_state[tx_send]=3;
+-        USB_TRY(usb_stream_start(2,0x10000+tx_send*CDC_STREAM_CHUNK,tx_len[tx_send]));
++        USB_TRY(perf_pull_submit(2,0x10000+tx_send*CDC_STREAM_CHUNK,tx_len[tx_send]));
+         ++cdc_stream_diag.tx_starts;
+     }
+     return 0;

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import zlib
 import test_client_surface as surface
+from test_sappatch import EG
 
 def request(op,rid,body):
     prefix=struct.pack("<2sBBHHI",b"\x01\xf1",1,op,rid,len(body),zlib.crc32(body))
@@ -316,16 +317,16 @@ class Product(unittest.TestCase):
         self.d.fixture_full_eg()
         stock=b"\xff"*UNIT
         eg=package(stock,[(12,b"E")],EG,pkg=surface.VENDOR)
-        marker=surface.patch(b"M")
+        nisi=package(bytes(4096),[(0,b"N")],2,pkg=surface.VENDOR)
         folder=Path(self.vol.name)
         (folder/"eg.spt").write_bytes(eg)
-        (folder/"marker.spt").write_bytes(marker)
+        (folder/"nisi.spt").write_bytes(nisi)
         bundle=folder/"combined.zplugin"
-        build_bundle([folder/"marker.spt",folder/"eg.spt"],bundle)
+        build_bundle([folder/"nisi.spt",folder/"eg.spt"],bundle)
         blob=bundle.read_bytes()
         self.d.fixture_put(b"0:/combined.zplugin",blob,len(blob))
         self.run_patch(0x15,b"combined.zplugin")
-        self.assertEqual(self.d.fixture_pixel(),ord("M"))
+        self.assertEqual(self.d.fixture_pixel(),ord("E"))
         # Remount the client, losing RAM publications. The NAND roots remain.
         self.assertEqual(self.d.fixture_mount(bytes(self.image),self.volume.partition_type),self.volume.fs_type)
         self.gen=self.d.cdc_generation(); self.epoch=struct.pack("<IQ",self.gen,self.nonce)
@@ -333,9 +334,9 @@ class Product(unittest.TestCase):
         lines=self.history()
         self.assertEqual(lines[0],'HISTORY state=present name="combined.zplugin" vendor="Nikon" model="ZR" '
             'firmware=0001000a format=00000007 members=00000002 entry_count=00000002 phase=ACTIVE '
-            'last_tag=80000001/00000000 pending_tag=none revertable=yes')
+            'last_tag=00000002/00000000 pending_tag=none revertable=yes')
         expected=[]
-        for idx,(region,member) in enumerate(((EG,eg),(0x80000001,marker))):
+        for idx,(region,member) in enumerate(((EG,eg),(2,nisi))):
             expected.append(f'MEMBER index={idx:08x} region={region:08x} units=00000001 '
                 f'stock_sha256={member[160:192].hex()} result_sha256={member[192:224].hex()} revertable=yes')
         self.assertEqual(lines[1:],expected)
@@ -351,7 +352,7 @@ class Product(unittest.TestCase):
         C.c_uint.in_dll(self.d,"fail_target_program").value=1
         self.run_patch(0x15,b"marker.spt",result=4)
         lines=self.history()
-        self.assertIn("phase=PREPARED last_tag=none pending_tag=80000001/00000000 revertable=yes",lines[0])
+        self.assertIn("phase=PREPARED last_tag=none pending_tag=00000001/00000000 revertable=yes",lines[0])
         self.assertRegex(lines[1],r"revertable=yes$")
         self.d.fixture_damage_root(0)
         self.assertEqual(self.history(),[lines[0].replace("state=present","state=degraded"),lines[1]])
@@ -516,7 +517,7 @@ class Product(unittest.TestCase):
         self.check_file(b"First Test.zplugin",b)
         self.assertEqual(self.count("publish_calls").value,0)
         # Different-size replacement also overwrites cleanly (e.g. v1->v3 or rebuilt patch).
-        bigger=package(b"\xff"*UNIT,[(0,bytes(range(256))*8)],pkg=surface.VENDOR)
+        bigger=package(b"\xff"*UNIT,[(0,bytes(range(256))*8)],region=EG,pkg=surface.VENDOR)
         self.assertNotEqual(len(bigger),len(b))
         dbig=hashlib.sha256(bigger).digest()
         self.count("head_reads").value=0
@@ -552,7 +553,7 @@ class Product(unittest.TestCase):
         self.assertEqual(fin[:3],(128,4,self.id))
         self.assertIn("PLUGIN metadata=fail error=format",text)
         self.count("head_reads").value=0
-        wrong_target=package(b"\xff"*UNIT,[(12,b"X")],model="OTHER",pkg=surface.VENDOR)
+        wrong_target=package(b"\xff"*UNIT,[(12,b"X")],region=EG,model="Z8",pkg=surface.VENDOR)
         up_tgt=self.upload(wrong_target,hashlib.sha256(wrong_target).digest(),b"BADTGT.zplugin")
         self.assertEqual(up_tgt[:3],(128,0,self.id))
         self.assertEqual(self.count("head_reads").value,0)
@@ -596,7 +597,7 @@ class Product(unittest.TestCase):
         # Exact 16 KiB, 32 KiB, 64 KiB total file sizes and trailing partial chunk (64 KiB + 13).
         for total_size in (16384, 32768, 65536, 65536 + 13):
             literal_len=total_size-H.size-R.size
-            data=package(b"\xff"*UNIT,[(0,bytes(i&255 for i in range(literal_len)))],pkg=surface.VENDOR)
+            data=package(b"\xff"*UNIT,[(0,bytes(i&255 for i in range(literal_len)))],region=EG,pkg=surface.VENDOR)
             self.assertEqual(len(data),total_size)
             digest=hashlib.sha256(data).digest()
             name=f"BOUND{total_size}.SPT".encode()
@@ -616,7 +617,7 @@ class Product(unittest.TestCase):
             self.assertIn("DONE PLUGIN CHECK",text)
         # Fragmented odd-sized delivery exercises the 4 KiB-aligned staging path.
         frag_len=65536+13-H.size-R.size
-        data=package(b"\xff"*UNIT,[(0,bytes((i*7+3)&255 for i in range(frag_len)))],pkg=surface.VENDOR)
+        data=package(b"\xff"*UNIT,[(0,bytes((i*7+3)&255 for i in range(frag_len)))],region=EG,pkg=surface.VENDOR)
         digest=hashlib.sha256(data).digest()
         for k in ("rx_leases","rx_lease_releases","max_write_sectors","head_reads"):
             self.count(k).value=0
@@ -632,7 +633,7 @@ class Product(unittest.TestCase):
 
     def test_upload_multicluster_publish_and_remount(self):
         from test_sappatch import UNIT, package
-        data=package(b"\xff"*UNIT,[(0,bytes(range(256))*(UNIT//256))],pkg=surface.VENDOR)
+        data=package(b"\xff"*UNIT,[(0,bytes(range(256))*(UNIT//256))],region=EG,pkg=surface.VENDOR)
         name=b"Card qualification.zplugin"
         digest=hashlib.sha256(data).digest()
         cluster=self.volume.cluster_bytes
@@ -716,10 +717,12 @@ class Product(unittest.TestCase):
         self.assertEqual(self.count("target_reads").value,touched_units*(UNIT//512))
         self.assertEqual(self.count("card_writes").value,0)
 
-    def test_large_v6_upload_replaces_stale_v1_and_checks(self):
+    def test_real_fenestra_v5_upload_replaces_stale_v1_and_checks(self):
         from test_sappatch import EG, FW, H, R, UNIT, id_bytes
-        real_path=Path(__import__("os").environ.get("ZFLASH_LARGE_PLUGIN_FIXTURE", "/nonexistent"))
-        if real_path.is_file():
+        import os
+        real_env=os.environ.get("SAPP_REAL_PLUGIN","")
+        real_path=Path(real_env) if real_env else None
+        if real_path is not None and real_path.is_file():
             blob=real_path.read_bytes()
             eg_len=struct.unpack_from("<Q",blob,96)[0]
         else:
@@ -739,7 +742,7 @@ class Product(unittest.TestCase):
                           H.size+len(body),surface.VENDOR,bytes(32),bytes(32),hashlib.sha256(body).digest())
             blob=header+body
         self.d.fixture_large_eg(eg_len)
-        name=b"m1-large-fixture.zplugin"
+        name=b"zr-fenestra-c110.zplugin"
         # Pre-populate a stale v1 file of different length under the same filename.
         stale_v1=b"SAPATCH\0"+struct.pack("<HHHH",1,192,88,0)+bytes(max(len(blob)-64-16,1024))
         self.d.fixture_put(b"0:/"+name,stale_v1,len(stale_v1))

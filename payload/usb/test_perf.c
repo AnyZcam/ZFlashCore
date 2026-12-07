@@ -1,4 +1,4 @@
-/* DSTS clock model only: no assertion of a calibrated device timer. */
+/* DSTS clock model only: no assertion of a calibrated camera timer. */
 static void perf_tests(void) {
     _Static_assert(sizeof(struct perf_record)==128 && sizeof perf_diag==264, "PRF6 unchanged");
     _Static_assert(sizeof(struct perf_extra_record)==64 && sizeof perf_extra_diag==136, "PX27 layout");

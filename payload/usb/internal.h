@@ -1,6 +1,7 @@
-#ifndef ZFLASH_USB_INTERNAL_H
-#define ZFLASH_USB_INTERNAL_H
+#ifndef Z6III_USB_INTERNAL_H
+#define Z6III_USB_INTERNAL_H
 #include "usb.h"
+#include "../model_profile.h"
 
 #define GCTL        0x1788c110u
 #define GUCTL1      0x1788c11cu
@@ -15,6 +16,8 @@
 #define DCTL        0x1788c704u
 #define DEVTEN      0x1788c708u
 #define DSTS        0x1788c70cu
+#define DGCMDPAR    0x1788c710u
+#define DGCMD       0x1788c714u
 #define DALEPENA    0x1788c720u
 #define PAR2(n)     (0x1788c800u + 16u * (n))
 #define PAR1(n)     (0x1788c804u + 16u * (n))
@@ -26,7 +29,7 @@
 enum ep0_state { EP0_OFF, EP0_SETUP, EP0_DATA_OUT = 4, EP0_DATA_IN = 5,
     EP0_WAIT_STATUS = 7, EP0_STATUS_IN, EP0_STATUS_OUT, EP0_CANCEL };
 enum pending_action { ACTION_NONE, ACTION_ADDRESS, ACTION_CONFIG,
-    ACTION_LINE, ACTION_CONTROL, ACTION_HALT };
+    ACTION_LINE, ACTION_CONTROL, ACTION_HALT, ACTION_SEL };
 struct usb_endpoint {
     uint32_t programmed;
     uint8_t resource, active, ending;
@@ -50,7 +53,13 @@ struct usb_event {
     uint8_t setup[8];
 #ifdef USB_SHELL
     uint32_t sizes[65], controls[65];
+#if PAYLOAD_USB_SS
+    uint8_t data[1024]; /* OUT data copied before event consumption (SS bulk MPS=1024). */
+#else
     uint8_t data[512]; /* OUT data copied before event consumption. */
+#endif
+#elif PAYLOAD_USB_SS
+    uint8_t data[8]; /* EP0 control OUT data (SET_SEL = 6 B). */
 #endif
 };
 extern struct usb_controller usb;
@@ -80,6 +89,9 @@ int usb_core_configure(void);
 int usb_command(unsigned bank, unsigned command, unsigned parameter);
 int usb_param_command(unsigned bank, unsigned command, unsigned parameter,
                       uint32_t p0, uint32_t p1, uint32_t p2);
+#if PAYLOAD_USB_SS
+int usb_dgcmd(unsigned command, uint32_t parameter);
+#endif
 int usb_ep_config(unsigned bank, unsigned action);
 int usb_start(unsigned bank, unsigned buffer_offset, unsigned length, uint32_t control);
 #if PAYLOAD_USB_WCID
@@ -130,6 +142,7 @@ static inline volatile uint32_t *usb_trb(unsigned bank) {
 }
 static inline uint64_t usb_dma(unsigned offset) { return usb.mem.dma + offset; }
 static inline void usb_state(unsigned state) { usb.state = state; usb_diag.state = state; }
+static inline unsigned usb_is_ss(void) { return (usb.speed | 1u) == 3u; }
 static inline uint16_t usb_le16(const uint8_t *p) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }

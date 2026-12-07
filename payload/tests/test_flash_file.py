@@ -1,6 +1,7 @@
 """End-to-end host tests for flash eg / flash li / flash both over SAP1 + FatFs."""
 import binascii
 import ctypes as C
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -17,6 +18,15 @@ LPAGE = 2048
 EG_BASE_UNIT = 11
 EG_UNITS = 6
 LI_PAGES = 16
+A64_HEAD = bytes.fromhex("df4f03d5")
+
+
+def mk_eg(raw):
+    return A64_HEAD + raw[4:]
+
+
+def mk_li(raw):
+    return b"NISI" + raw[4:]
 
 
 FIXTURE_C = r'''
@@ -41,7 +51,7 @@ FIXTURE_C = r'''
 static FATFS fs;
 static FILE *image;
 static unsigned generation, connected;
-enum { PARTITION_LBA = 2048, EG_BASE = 11, EG_SLOTS = 6, LI_SLOTS = 16 };
+enum { PARTITION_LBA = 2048, EG_BASE = NOR_BOOT_END / NOR_UNIT, EG_SLOTS = 6, LI_SLOTS = 16 };
 static uint8_t mbr[NVME_SECTOR];
 static u64 sectors;
 static uint8_t rx[200000];
@@ -151,7 +161,13 @@ int nor_read(uint32_t at, void *dst, uint32_t n) {
         return NOR_OK;
     }
     if (at >= 0x200000u && at < 0x208000u && n == 512) {
+#ifdef PAYLOAD_MODEL_Z8
+        static const uint8_t ver[] = "Engine %s - %d\0Ver.03.11.b0";
+#elif defined(PAYLOAD_MODEL_Z6III)
+        static const uint8_t ver[] = "Engine %s - %d\0Ver.02.00.i1";
+#else
         static const uint8_t ver[] = "Engine %s - %d\0Ver.01.11.00";
+#endif
         memset(dst, 0, n);
         for (unsigned i = 0; i < n; ++i) {
             unsigned j = at + i - (0x200000u + 63u * 512u - 12u);
@@ -553,6 +569,43 @@ unsigned fixture_check_synthetic(unsigned role, const uint8_t *head, unsigned he
     return (unsigned)flash_file_check((enum flash_file_source)role, &r, work, sizeof work, NULL, NULL, &rep);
 }
 
+unsigned fixture_plan_synthetic(unsigned role, uint64_t size) {
+    uint8_t work[256];
+    struct synth_file sf = { NULL, 0, size };
+    struct patch_reader r = { &sf, synth_read, size };
+    struct flash_file_plan plan;
+    enum flash_file_scan_result rc = flash_file_plan_begin(&plan,
+        role == FLASH_FILE_EG ? &r : NULL,
+        role == FLASH_FILE_LI ? &r : NULL);
+    if (rc == FLASH_FILE_MORE)
+        rc = flash_file_plan_step(&plan, work, sizeof work);
+    return (unsigned)rc;
+}
+
+static int host_file_read(void *ctx, uint64_t off, void *dst, unsigned n) {
+    FILE *fp = ctx;
+    return fseeko(fp, (off_t)off, SEEK_SET) || fread(dst, 1, n, fp) != n;
+}
+
+unsigned fixture_check_host_file(unsigned role, const char *path, uint64_t *payload_bytes,
+                                 uint32_t *units, uint32_t *form, uint32_t *crc32_out) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 8u; /* FF_CHK_IO */
+    if (fseeko(fp, 0, SEEK_END)) { fclose(fp); return 8u; }
+    uint64_t sz = (uint64_t)ftello(fp);
+    uint8_t work[NOR_UNIT];
+    struct patch_reader r = { fp, host_file_read, sz };
+    struct flash_file_check_report rep;
+    enum flash_file_check_status st = flash_file_check(
+        (enum flash_file_source)role, &r, work, sizeof work, NULL, NULL, &rep);
+    fclose(fp);
+    if (payload_bytes) *payload_bytes = rep.info.payload_bytes;
+    if (units) *units = rep.info.units;
+    if (form) *form = (uint32_t)rep.info.form;
+    if (crc32_out) *crc32_out = rep.info.payload_crc32;
+    return (unsigned)st;
+}
+
 void fixture_put(const char *p, const void *data, unsigned n) {
     provision = 1; FIL f; UINT w = 0;
     if (f_open(&f, p, FA_CREATE_ALWAYS | FA_WRITE) || f_write(&f, data, n, &w) ||
@@ -562,13 +615,15 @@ void fixture_put(const char *p, const void *data, unsigned n) {
 '''
 
 
-def build_fixture(tmp_dir, with_trial=False):
-    src = Path(tmp_dir) / ("fixture_both.c" if with_trial else "fixture.c")
-    lib = Path(tmp_dir) / ("flash_file_both.so" if with_trial else "flash_file.so")
+def build_fixture(tmp_dir, with_trial=False, model="zr"):
+    tag = f"{model}{'_both' if with_trial else ''}"
+    src = Path(tmp_dir) / f"fixture_{tag}.c"
+    lib = Path(tmp_dir) / f"flash_file_{tag}.so"
     src.write_text(FIXTURE_C)
+    model_def = {"z8": "-DPAYLOAD_MODEL_Z8", "z6iii": "-DPAYLOAD_MODEL_Z6III"}.get(model, "-DPAYLOAD_MODEL_ZR")
     cmd = [
         "cc", "-fPIC", "-shared", "-O2", "-Wall", "-Wextra", "-Werror", "-std=gnu11",
-        "-DUSB_HOST_TEST", "-DUSB_SHELL", "-DPAYLOAD_MODEL_ZR", "-DPAYLOAD_MILESTONE_N",
+        "-DUSB_HOST_TEST", "-DUSB_SHELL", model_def, "-DPAYLOAD_MILESTONE_N",
         "-DPAYLOAD_SAP1=1", "-DPAYLOAD_TEXT_SHELL=0",
         "-DPAYLOAD_NAND_HISTORY_QUALIFIED=1", "-DPAYLOAD_NISI_QUALIFIED=1",
         f"-DPAYLOAD_FLASH_SCRATCH_TRIAL={1 if with_trial else 0}",
@@ -756,7 +811,7 @@ class FlashFileTest(unittest.TestCase):
         self.dll.fixture_seed_li(0, p0, LPAGE)
         self.dll.fixture_seed_li(2, p2, LPAGE)
 
-        new_li = b"".join(bytes([0xa0 + k]) * LPAGE for k in range(3))
+        new_li = mk_li(b"".join(bytes([0xa0 + k]) * LPAGE for k in range(3)))
         self.put(b"li_mem.bin", new_li + crc16_be(new_li))
 
         # Inject 2 internal readback faults on LPN 0 -> must retry and succeed on 3rd attempt.
@@ -793,8 +848,8 @@ class FlashFileTest(unittest.TestCase):
             self.dll.fixture_seed_nor(u, data, UNIT)
 
         # 5 full EG units + 333-byte partial final unit (6 total units > 4 ring slots -> wraparound!)
-        new_eg = bytes([((i * 11 + (i // UNIT) * 29) & 0xff) for i in range(5 * UNIT + 333)])
-        new_li = b"".join(bytes([(0x80 + k) & 0xff]) * LPAGE for k in range(LI_PAGES))
+        new_eg = mk_eg(bytes([((i * 11 + (i // UNIT) * 29) & 0xff) for i in range(5 * UNIT + 333)]))
+        new_li = mk_li(b"".join(bytes([(0x80 + k) & 0xff]) * LPAGE for k in range(LI_PAGES)))
         self.put(b"eg6.raw", new_eg)
         self.put(b"li16.raw", new_li)
 
@@ -832,8 +887,8 @@ class FlashFileTest(unittest.TestCase):
     def test_flash_both_parallel_cancel_errors_and_fallback(self):
         """Test mid-parallel cancel join, EG error stopping LI, LI error stopping EG,
         and graceful sequential fallback when secondary core release is unavailable."""
-        new_eg = bytes([(i * 13 + 7) & 0xff for i in range(6 * UNIT)])
-        new_li = b"".join(bytes([(0x40 + k) & 0xff]) * LPAGE for k in range(LI_PAGES))
+        new_eg = mk_eg(bytes([(i * 13 + 7) & 0xff for i in range(6 * UNIT)]))
+        new_li = mk_li(b"".join(bytes([(0x40 + k) & 0xff]) * LPAGE for k in range(LI_PAGES)))
         self.put(b"p_eg.bin", new_eg)
         self.put(b"p_li.bin", new_li)
 
@@ -913,8 +968,10 @@ class FlashFileTest(unittest.TestCase):
 
         # (D) SMP unavailable -> graceful sequential fallback (strictly LI-before-EG).
         self.dll.fixture_reset_media()
-        self.put(b"fb_eg.bin", bytes([0x5a]) * (2 * UNIT))
-        self.put(b"fb_li.bin", bytes([0xa5]) * (4 * LPAGE))
+        fb_eg = mk_eg(bytes([0x5a]) * (2 * UNIT))
+        fb_li = mk_li(bytes([0xa5]) * (4 * LPAGE))
+        self.put(b"fb_eg.bin", fb_eg)
+        self.put(b"fb_li.bin", fb_li)
         self.count("flash_both_host_fail_smp").value = 1
         rec_fb = self.single_pass(b"\x06\x09fb_eg.binfb_li.bin", 0, max_rounds=512)
         self.assertIn(b"DONE FLASH FILE", rec_fb)
@@ -923,8 +980,8 @@ class FlashFileTest(unittest.TestCase):
         log_len = self.count("op_log_len").value
         log = list((C.c_uint * 64).in_dll(self.dll, "op_log"))[:log_len]
         self.assertEqual(log, [1, 1, 1, 1, 2, 2])
-        self.assertEqual(self.nor_bytes()[:2 * UNIT], bytes([0x5a]) * (2 * UNIT))
-        self.assertEqual(self.li_bytes()[:4 * LPAGE], bytes([0xa5]) * (4 * LPAGE))
+        self.assertEqual(self.nor_bytes()[:2 * UNIT], fb_eg)
+        self.assertEqual(self.li_bytes()[:4 * LPAGE], fb_li)
         v3_fb, _ = self.read_view3()
         self.assertTrue(v3_fb["active"])
         self.assertEqual(v3_fb["mode"], 2)  # SAP1_FLASH_MODE_SEQUENTIAL
@@ -942,8 +999,8 @@ class FlashFileTest(unittest.TestCase):
         self.assertEqual(self.dll.whiteboard_encode(5, C.create_string_buffer(112), 112), 0)
         self.assertEqual(self.send(2, b"\x05")[-1][:3], (128, 1, self.id))
 
-        new_eg = bytes([((i * 7 + (i // UNIT) * 19) & 0xff) for i in range(5 * UNIT + 333)])
-        new_li = b"".join(bytes([(0x30 + k) & 0xff]) * LPAGE for k in range(LI_PAGES))
+        new_eg = mk_eg(bytes([((i * 7 + (i // UNIT) * 19) & 0xff) for i in range(5 * UNIT + 333)]))
+        new_li = mk_li(b"".join(bytes([(0x30 + k) & 0xff]) * LPAGE for k in range(LI_PAGES)))
         self.put(b"prog_eg.bin", new_eg)
         self.put(b"prog_li.bin", new_li)
 
@@ -1027,8 +1084,8 @@ class FlashFileTest(unittest.TestCase):
           waiting for CPU0 to re-enter exec_both_step().
         - Repeated mid-exec fetches within one flash both return strictly increasing
           per-leg counters for BOTH LI and EG (not a frozen snapshot)."""
-        new_eg = bytes([((i * 17 + (i // UNIT) * 23) & 0xff) for i in range(5 * UNIT + 333)])
-        new_li = b"".join(bytes([(0x50 + k) & 0xff]) * LPAGE for k in range(LI_PAGES))
+        new_eg = mk_eg(bytes([((i * 17 + (i // UNIT) * 23) & 0xff) for i in range(5 * UNIT + 333)]))
+        new_li = mk_li(b"".join(bytes([(0x50 + k) & 0xff]) * LPAGE for k in range(LI_PAGES)))
         self.put(b"live_eg.bin", new_eg)
         self.put(b"live_li.bin", new_li)
 
@@ -1100,10 +1157,11 @@ class FlashFileTest(unittest.TestCase):
         self.assertGreater(max(tail_eg), min(tail_eg))
 
     def test_disconnect_cancel_and_hard_failure(self):
-        self.put(b"eg1.bin", bytes([0x22]) * UNIT)
+        eg1 = mk_eg(bytes([0x22]) * UNIT)
+        self.put(b"eg1.bin", eg1)
 
         # Pre-exec scan disconnect cancels with zero mutations.
-        self.put(b"eg4.bin", bytes([0x44]) * (4 * UNIT))
+        self.put(b"eg4.bin", mk_eg(bytes([0x44]) * (4 * UNIT)))
         self.send(0x17, b"\x04eg4.bin", steps=2)
         self.dll.fixture_link(0)
         self.dll.fixture_link(1)
@@ -1111,7 +1169,7 @@ class FlashFileTest(unittest.TestCase):
         self.assertEqual(self.count("mutations").value, 0)
 
         # Mid-execution cancel stops after erase and marks changed_possible=1.
-        self.put(b"eg2.bin", bytes([0x33]) * (2 * UNIT))
+        self.put(b"eg2.bin", mk_eg(bytes([0x33]) * (2 * UNIT)))
         self.send(0x17, b"\x04eg2.bin", steps=4)
         for _ in range(64):
             if self.count("eg_erases").value:
@@ -1138,7 +1196,7 @@ class FlashFileTest(unittest.TestCase):
         self.dll.fixture_link(0)
         for _ in range(64):
             self.wire()
-        self.assertEqual(self.nor_bytes()[:UNIT], bytes([0x22]) * UNIT)
+        self.assertEqual(self.nor_bytes()[:UNIT], eg1)
         self.dll.fixture_link(1)
         self.handshake()
         st = self.send(2, b"\x00")[0][3][25:]
@@ -1146,7 +1204,7 @@ class FlashFileTest(unittest.TestCase):
 
         # Hard failure (3 LI readback mismatches) reports changed_possible=1 and WB_RECOVERY.
         self.dll.fixture_reset_media()
-        self.put(b"li1.bin", bytes([0x99]) * LPAGE)
+        self.put(b"li1.bin", mk_li(bytes([0x99]) * LPAGE))
         self.count("li_read_faults").value = 3
         fail = self.single_pass(b"\x05li1.bin", 4)
         self.assertIn(b"ERR FLASH FILE readback", fail)
@@ -1175,7 +1233,7 @@ class FlashFileTest(unittest.TestCase):
         self.handshake()
 
         # Run single-pass flash eg (j.flash == 2) first, then confirmed flash scratch-eg (j.flash == 1).
-        eg_data = bytes([0x66]) * UNIT
+        eg_data = mk_eg(bytes([0x66]) * UNIT)
         self.put(b"eg_co.bin", eg_data)
         r1 = self.single_pass(b"\x04eg_co.bin", 0)
         self.assertIn(b"DONE FLASH FILE", r1)
@@ -1220,8 +1278,8 @@ class FlashFileTest(unittest.TestCase):
         live_li0 = bytes([0x21]) * LPAGE
         self.dll.fixture_seed_nor(0, live_eg0, UNIT)
         self.dll.fixture_seed_li(0, live_li0, LPAGE)
-        new_eg = bytes([(i * 9 + 1) & 0xff for i in range(UNIT)])
-        new_li = bytes([0x31]) * LPAGE
+        new_eg = mk_eg(bytes([(i * 9 + 1) & 0xff for i in range(UNIT)]))
+        new_li = mk_li(bytes([0x31]) * LPAGE)
         self.put(b"sp_eg.bin", new_eg)
         self.put(b"sp_li.bin", new_li)
         self.dll.fixture_clear_spy_counts()
@@ -1420,7 +1478,13 @@ class FlashFileTest(unittest.TestCase):
         self.assertEqual(fn(0, nisi_head, 32, 128 * 1024 * 1024), 2)         # exact 128 MiB LI -> oversize
         self.assertEqual(fn(1, enc_magic, 32, 150 * 1024 * 1024), 2)         # 150 MiB encrypted -> oversize
         self.assertEqual(fn(1, enc_magic, 32, 125 * 1024 * 1024), 3)         # 125 MiB (<128 MiB) encrypted -> encrypted package!
-        self.assertEqual(fn(1, a64_head, 32, (128 * 1024 * 1024) - (11 * UNIT) + 3), 2)  # exceeds EG NOR limit+2 -> oversize
+        zr_eg_cap = 0x06400000 - (11 * UNIT)                                 # ZR R02 cap = 0x62a0000 (103,415,808 B, 789 units)
+        self.assertEqual(fn(1, a64_head, 32, zr_eg_cap + 3), 2)              # exceeds ZR R02 EG limit+2 -> oversize
+        pfn = self.dll.fixture_plan_synthetic
+        pfn.argtypes = [C.c_uint, C.c_uint64]
+        pfn.restype = C.c_uint
+        self.assertEqual(pfn(1, zr_eg_cap + 3), 3)                           # FLASH_FILE_SIZE (zero writes)
+        self.assertEqual(pfn(1, zr_eg_cap), 0)                               # exact ZR R02 cap -> FLASH_FILE_MORE
 
         # 9) Malformed wire arguments for subops 7/8/9 rejected with SAP1_BAD_ARGS (1).
         for bad in (b"\x07", b"\x08", b"\x07../x.bin", b"\x09", b"\x09\x00a", b"\x09\x03abc", b"\x09\x05abc"):
@@ -1462,7 +1526,7 @@ class FlashFileTest(unittest.TestCase):
         # before any target read or write.
         for fname, bad_blob in (
             (b"p3_badven.spt", package(eg_stock, [(8, b"EG-UNIT0")], EG, vendor="Canon")),
-            (b"p3_badmod.spt", package(eg_stock, [(8, b"EG-UNIT0")], EG, model="OTHER")),
+            (b"p3_badmod.spt", package(eg_stock, [(8, b"EG-UNIT0")], EG, model="Z6III")),
             (b"p3_badfw.spt", package(eg_stock, [(8, b"EG-UNIT0")], EG, fw=0x0001000B)),
         ):
             self.put(fname, bad_blob)
@@ -1555,6 +1619,655 @@ class FlashFileTest(unittest.TestCase):
         self.assertIn(b"DONE PLUGIN REVERT stock", self.terminal(events, 0))
         self.assertEqual(self.nor_bytes()[:2 * UNIT], eg_stock)
         self.assertEqual(self.li_bytes()[:4 * LPAGE], li_stock)
+
+
+class Z8FlashFileTest(unittest.TestCase):
+    """Z8 64 KiB NOR (base unit 22, units 0..21 protected) + GigaDevice NISI tests."""
+
+    UNIT_Z8 = 64 * 1024
+    EG_BASE_Z8 = 22
+    FW_Z8 = 0x0003000B
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.d = build_fixture(cls.tmp.name, with_trial=False, model="z8")
+
+    def setUp(self):
+        self.vol = tempfile.TemporaryDirectory()
+        self.addCleanup(self.vol.cleanup)
+        self.img = Path(self.vol.name) / "part.img"
+        with self.img.open("wb") as f:
+            f.truncate(33 * 1024 * 1024)
+        subprocess.run(["mkfs.vfat", "-F", "32", str(self.img)], capture_output=True, check=True)
+        self.dll = self.d
+        self.assertTrue(self.dll.fixture_mount(str(self.img).encode()))
+        self.dll.fixture_reset_media()
+        self.id = 0
+        self.nonce = 0x2233445566778899
+        out = sap.frames(self.wire(sap.request(1, 0, struct.pack("<BBHQ", 1, 1, 0, self.nonce))))
+        self.assertEqual(out[0][:3], (128, 0, 0))
+        self.epoch = out[0][3][:12]
+
+    def tearDown(self):
+        self.dll.fixture_unmount()
+
+    def count(self, name):
+        return C.c_uint.in_dll(self.dll, name)
+
+    def wire(self, data=b"", steps=120):
+        ptr = self.dll.fixture_request(data, len(data), steps)
+        return C.string_at(ptr, self.dll.fixture_out_size())
+
+    def send(self, op, body=b"", steps=120):
+        self.id += 1
+        return sap.frames(self.wire(sap.request(op, self.id, self.epoch + body), steps=steps))
+
+    def until(self, events, kind, max_rounds=256):
+        for _ in range(max_rounds):
+            if any(f[:len(kind)] == kind for f in events):
+                return events
+            events.extend(sap.frames(self.wire()))
+        self.fail(f"missing {kind!r} in {events!r}")
+
+    def terminal(self, events, code, max_rounds=256):
+        events = self.until(events, (128,), max_rounds=max_rounds)
+        self.assertEqual([e[:3] for e in events if e[0] == 128], [(128, code, self.id)])
+        return b"".join(e[3][12:] for e in events if e[0] == 129)
+
+    def single_pass(self, body, code=0, max_rounds=512):
+        events = self.until(self.send(0x17, body), (128,), max_rounds=max_rounds)
+        self.assertEqual([e[:2] for e in events if e[:2] == (130, 3)], [])
+        self.assertEqual([e[:3] for e in events if e[0] == 128], [(128, code, self.id)])
+        return b"".join(e[3][12:] for e in events if e[0] == 129)
+
+    def put(self, name, data):
+        self.dll.fixture_put(b"0:/" + name, data, len(data))
+
+    def nor_bytes(self):
+        return bytes((C.c_ubyte * (EG_UNITS * self.UNIT_Z8)).in_dll(self.dll, "mock_nor"))
+
+    def li_bytes(self):
+        return bytes((C.c_ubyte * (LI_PAGES * LPAGE)).in_dll(self.dll, "mock_li"))
+
+    def read_view3(self):
+        buf = C.create_string_buffer(96)
+        self.assertEqual(self.dll.whiteboard_encode(3, buf, 96), 96)
+        return FlashFileTest.decode_view3(buf.raw)
+
+    def test_z8_flash_eg_64k_member_and_partial_tail(self):
+        u = self.UNIT_Z8
+        live0 = bytes([(i * 7 + 3) & 0xff for i in range(u)])
+        live1 = bytes([(i * 13 + 5) & 0xff for i in range(u)])
+        self.dll.fixture_seed_nor(0, live0, u)  # Z8 unit 22
+        self.dll.fixture_seed_nor(1, live1, u)  # Z8 unit 23
+
+        payload = bytes([(i * 3 + 1) & 0xff for i in range(u + 333)])
+        self.put(b"eg2070.bi", payload + crc16_be(payload))
+
+        self.dll.fixture_clear_spy_counts()
+        receipt = self.single_pass(b"\x04eg2070.bi", 0)
+        self.assertIn(b"FLASH FILE eg units=00000002", receipt)
+        self.assertIn(f"bytes={len(payload):08x}".encode(), receipt)
+        self.assertIn(f"src_crc32={zlib.crc32(payload):08x}".encode(), receipt)
+        self.assertIn(b"form=member", receipt)
+        self.assertIn(b"DONE FLASH FILE", receipt)
+        self.assertIn(b"unit=00000017", receipt)  # final Z8 unit = 22 + 1 = 23 (0x17)
+        self.assertIn(b"verified=00000002", receipt)
+        self.assertEqual(self.count("eg_erases").value, 2)
+        self.assertEqual(self.count("eg_programs").value, 2)
+
+        nor = self.nor_bytes()
+        self.assertEqual(nor[:u], payload[:u])
+        self.assertEqual(nor[u:u + 333], payload[u:])
+        self.assertEqual(nor[u + 333:2 * u], live1[333:])
+        self.assertEqual(nor[2 * u:3 * u], b"\xff" * u)
+
+    def test_z8_flash_both_sequential_64k_view3(self):
+        """Exercise Z8's sequential LI-then-EG `flash both` path at 64 KiB units (units 22..24)."""
+        u = self.UNIT_Z8
+        live2 = bytes([(i * 11 + 9) & 0xff for i in range(u)])
+        self.dll.fixture_seed_nor(2, live2, u)  # Z8 unit 24
+
+        new_eg = mk_eg(bytes([(i * 5 + 1) & 0xff for i in range(2 * u + 333)]))
+        new_li = mk_li(b"".join(bytes([(0x60 + k) & 0xff]) * LPAGE for k in range(6)))
+        self.put(b"z8_eg.bi", new_eg + crc16_be(new_eg))
+        self.put(b"z8_li.bi", new_li + crc16_be(new_li))
+
+        self.count("flash_both_host_fail_smp").value = 1
+        rec = self.single_pass(b"\x06\x08z8_eg.biz8_li.bi", 0, max_rounds=512)
+        self.assertIn(b"FLASH FILE li units=00000006", rec)
+        self.assertIn(b"eg units=00000003", rec)
+        self.assertIn(b"DONE FLASH FILE", rec)
+        self.assertIn(b"unit=00000018", rec)       # final Z8 unit = 22 + 2 = 24 (0x18)
+        self.assertIn(b"verified=00000009", rec)   # 6 LI + 3 EG
+        self.assertEqual(self.count("flash_both_host_parallel_used").value, 0)
+
+        log_len = self.count("op_log_len").value
+        log = list((C.c_uint * 64).in_dll(self.dll, "op_log"))[:log_len]
+        self.assertEqual(log, [1] * 6 + [2] * 3)   # strictly LI-before-EG
+
+        nor = self.nor_bytes()
+        self.assertEqual(nor[:2 * u + 333], new_eg)
+        self.assertEqual(nor[2 * u + 333:3 * u], live2[333:])
+        self.assertEqual(self.li_bytes()[:6 * LPAGE], new_li)
+
+        v3 = self.read_view3()
+        self.assertTrue(v3["active"])
+        self.assertEqual((v3["kind"], v3["mode"], v3["result"]), (5, 2, 1))  # SEQUENTIAL
+        self.assertEqual((v3["li"]["state"], v3["li"]["units_done"], v3["li"]["units_total"], v3["li"]["step_total"]),
+                         (2, 6, 6, LPAGE))
+        self.assertEqual((v3["eg"]["state"], v3["eg"]["units_done"], v3["eg"]["units_total"],
+                          v3["eg"]["unit"], v3["eg"]["step_done"], v3["eg"]["step_total"]),
+                         (2, 3, 3, 24, u, u))
+
+    def test_z8_flash_check_and_real_c311_components(self):
+        u = self.UNIT_Z8
+        eg_raw = bytearray(u + 333)
+        eg_raw[0:4] = bytes.fromhex("df4f03d5")
+        eg_raw[-13:] = b"Ver.03.11.b0\x00"
+        eg_raw = bytes(eg_raw)
+        eg_mem = eg_raw + crc16_be(eg_raw)
+        eg_bad = eg_raw + bytes([crc16_be(eg_raw)[0] ^ 1, crc16_be(eg_raw)[1]])
+
+        li_raw = bytearray(3 * LPAGE)
+        li_raw[0:4] = b"NISI"
+        li_raw = bytes(li_raw)
+        li_mem = li_raw + crc16_be(li_raw)
+
+        for name, data in (
+            (b"eg_z8.bi", eg_mem),
+            (b"eg_z8_bad.bi", eg_bad),
+            (b"li_z8.bi", li_mem),
+        ):
+            self.put(name, data)
+
+        # Valid Z8 check both (subop 9), 64 KiB unit count = 2.
+        events = self.until(self.send(0x17, b"\x09\x08eg_z8.bili_z8.bi"), (128,))
+        self.assertEqual([e[:3] for e in events if e[0] == 128], [(128, 0, self.id)])
+        txt = b"".join(e[3][12:] for e in events if e[0] == 129).decode()
+        self.assertIn(f"check eg_z8.bi valid form=member bytes={len(eg_raw)} units=2 trailer=ok", txt)
+        self.assertIn(f"check li_z8.bi valid form=member bytes={len(li_raw)} units=3 trailer=ok", txt)
+        self.assertEqual(self.count("mutations").value, 0)
+
+        # Corrupted trailer & LI-in-EG rejected.
+        self.assertIn(b"invalid trailer", self.terminal(self.send(0x17, b"\x07eg_z8_bad.bi"), 4))
+        self.assertIn(b"invalid li in eg slot", self.terminal(self.send(0x17, b"\x07li_z8.bi"), 4))
+
+        # Oversize boundary at Z8 R02 cap (NOR_EG_END - NOR_BOOT_END = 0x5820000 = 92,405,760 B).
+        # Also regression-test the 99,051,085 B Z8_311.DEC size that overran into u1432..u1533.
+        fn = self.dll.fixture_check_synthetic
+        fn.argtypes = [C.c_uint, C.c_char_p, C.c_uint, C.c_uint64]
+        fn.restype = C.c_uint
+        pfn = self.dll.fixture_plan_synthetic
+        pfn.argtypes = [C.c_uint, C.c_uint64]
+        pfn.restype = C.c_uint
+        a64_head = bytes.fromhex("df4f03d5") + bytes(28)
+        z8_eg_cap = 0x05980000 - (self.EG_BASE_Z8 * u)  # 0x5820000 = 92,405,760 B (1,410 units)
+        self.assertEqual(fn(1, a64_head, 32, z8_eg_cap + 3), 2)   # FF_CHK_OVERSIZE
+        self.assertEqual(fn(1, a64_head, 32, 99051085), 2)        # 99 MB DEC -> FF_CHK_OVERSIZE
+        self.assertEqual(pfn(1, z8_eg_cap + 3), 3)                # FLASH_FILE_SIZE (zero writes)
+        self.assertEqual(pfn(1, 99051085), 3)                     # 99 MB DEC -> FLASH_FILE_SIZE (zero writes)
+        self.assertEqual(pfn(1, z8_eg_cap), 0)                    # exact Z8 R02 cap -> FLASH_FILE_MORE
+
+        # Optional: verify against real extracted Z8 C3.11 components if present on lab host.
+        lab_dir = Path(os.environ.get("SAPP_LAB_ANALYSIS", Path(__file__).resolve().parents[2] / "analysis"))
+        comp_dir = lab_dir / "z8-20261103" / "components"
+        eg_real = comp_dir / "eg2070_0311b0.bi"
+        li_real = comp_dir / "li2070_0311b0.bi"
+        if eg_real.exists() and li_real.exists():
+            hf = self.dll.fixture_check_host_file
+            hf.argtypes = [C.c_uint, C.c_char_p, C.POINTER(C.c_uint64),
+                           C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.POINTER(C.c_uint32)]
+            hf.restype = C.c_uint
+            pb, un, fm, crc_out = C.c_uint64(), C.c_uint32(), C.c_uint32(), C.c_uint32()
+            self.assertEqual(hf(1, str(eg_real).encode(), C.byref(pb), C.byref(un), C.byref(fm), C.byref(crc_out)), 0)
+            self.assertEqual((pb.value, un.value, fm.value), (0x4e0495d, 1249, 1))
+            self.assertEqual(hf(0, str(li_real).encode(), C.byref(pb), C.byref(un), C.byref(fm), C.byref(crc_out)), 0)
+            self.assertEqual((pb.value, un.value, fm.value), (0xf17000, 7726, 1))
+
+    def test_z8_patch_apply_history_revert_and_zr_rejection(self):
+        """Exercise Z8 64 KiB + NISI SAPLUGIN apply/history/revert and Gate 0 cross-model rejection."""
+        from test_sappatch import build_bundle, package, EG, NISI, FW as ZR_FW
+
+        def make_bundle(*members):
+            with tempfile.TemporaryDirectory() as td:
+                paths = []
+                for idx, mem in enumerate(members):
+                    p = Path(td) / f"m{idx}.spt"
+                    p.write_bytes(mem)
+                    paths.append(p)
+                out = Path(td) / "z8.zplugin"
+                build_bundle(paths, out)
+                return out.read_bytes()
+
+        u = self.UNIT_Z8
+        eg_stock = bytes([(i * 19 + 5) & 0xff for i in range(2 * u)])
+        self.dll.fixture_seed_nor(0, eg_stock[:u], u)  # Z8 unit 22
+        self.dll.fixture_seed_nor(1, eg_stock[u:], u)  # Z8 unit 23
+        li0 = bytes([0x41]) * LPAGE
+        li2 = bytes([0x63]) * LPAGE
+        self.dll.fixture_seed_li(0, li0, LPAGE)
+        self.dll.fixture_seed_li(2, li2, LPAGE)
+        li_stock = li0 + bytes(LPAGE) + li2 + bytes(LPAGE)
+        self.dll.fixture_setup_spy_regions(self.FW_Z8)
+
+        # Gate 0 rejects ZR plugin and wrong-firmware Z8 plugin with zero reads/mutations.
+        for fname, blob in (
+            (b"zr_wrong.spt", package(eg_stock, [(8, b"NOPE")], EG, model="ZR", fw=ZR_FW)),
+            (b"z8_badfw.spt", package(eg_stock, [(8, b"NOPE")], EG, model="Z8", fw=self.FW_Z8 + 1)),
+            (b"bad_vend.spt", package(eg_stock, [(8, b"NOPE")], EG, vendor="Canon", model="Z8", fw=self.FW_Z8)),
+        ):
+            self.put(fname, blob)
+            self.dll.fixture_clear_spy_counts()
+            err = self.terminal(self.send(0x15, fname), 4)
+            self.assertIn(b"PLUGIN metadata=fail error=target", err)
+            self.assertEqual(self.count("shared_nor_reads").value, 0)
+            self.assertEqual(self.count("mutations").value, 0)
+
+        eg_mem = package(eg_stock, [(16, b"Z8-PATCH-U22"), (u + 24, b"Z8-PATCH-U23")],
+                         EG, model="Z8", fw=self.FW_Z8)
+        li_mem = package(li_stock, [(LPAGE + 8, b"Z8-HOLE-FILL"), (2 * LPAGE + 4, b"Z8-LI2")],
+                         NISI, model="Z8", fw=self.FW_Z8)
+        self.put(b"z8_ok.zplugin", make_bundle(eg_mem, li_mem))
+
+        # Sequential apply (matching Z8 AArch64 runtime).
+        self.count("patch_host_fail_smp").value = 1
+        chk = self.terminal(self.send(0x14, b"z8_ok.zplugin"), 0)
+        self.assertIn(b'PLUGIN metadata=ok vendor="Nikon" model="Z8" firmware=0003000b', chk)
+        self.assertIn(b"DONE PLUGIN CHECK", chk)
+
+        res = self.terminal(self.send(0x15, b"z8_ok.zplugin"), 0)
+        self.assertIn(b'PLUGIN metadata=ok vendor="Nikon" model="Z8" firmware=0003000b members=00000002', res)
+        self.assertIn(b"DONE PLUGIN active", res)
+        self.assertEqual(self.count("patch_host_parallel_used").value, 0)
+        self.assertEqual(self.nor_bytes()[16:28], b"Z8-PATCH-U22")
+        self.assertEqual(self.nor_bytes()[u + 24:u + 36], b"Z8-PATCH-U23")
+        self.assertEqual(self.li_bytes()[LPAGE + 8:LPAGE + 20], b"Z8-HOLE-FILL")
+
+        hist = self.terminal(self.send(0x18), 0)
+        self.assertIn(b"HISTORY state=present", hist)
+        self.assertIn(b'vendor="Nikon" model="Z8" firmware=0003000b', hist)
+        self.assertIn(b"phase=ACTIVE", hist)
+        self.assertIn(b"revertable=yes", hist)
+
+        rev = self.terminal(self.send(0x16), 0)
+        self.assertIn(b"DONE PLUGIN REVERT stock", rev)
+        self.assertEqual(self.nor_bytes()[:2 * u], eg_stock)
+        self.assertEqual(self.li_bytes()[:4 * LPAGE], li_stock)
+        mapped = list((C.c_ubyte * LI_PAGES).in_dll(self.dll, "mock_li_mapped"))[:4]
+        self.assertEqual(mapped, [1, 0, 1, 0])
+
+
+class Z6IIIFlashFileTest(unittest.TestCase):
+    """Z6III 128 KiB NOR (base unit 11, boot 0..10 + tail 716..1023 protected) + Micron NISI tests."""
+
+    UNIT_Z6 = 128 * 1024
+    EG_BASE_Z6 = 11
+    FW_Z6 = 0x00020000
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.d = build_fixture(cls.tmp.name, with_trial=False, model="z6iii")
+
+    def setUp(self):
+        self.vol = tempfile.TemporaryDirectory()
+        self.addCleanup(self.vol.cleanup)
+        self.img = Path(self.vol.name) / "part.img"
+        with self.img.open("wb") as f:
+            f.truncate(33 * 1024 * 1024)
+        subprocess.run(["mkfs.vfat", "-F", "32", str(self.img)], capture_output=True, check=True)
+        self.dll = self.d
+        self.assertTrue(self.dll.fixture_mount(str(self.img).encode()))
+        self.dll.fixture_reset_media()
+        self.id = 0
+        self.nonce = 0x33445566778899AA
+        out = sap.frames(self.wire(sap.request(1, 0, struct.pack("<BBHQ", 1, 1, 0, self.nonce))))
+        self.assertEqual(out[0][:3], (128, 0, 0))
+        self.epoch = out[0][3][:12]
+
+    def tearDown(self):
+        self.dll.fixture_unmount()
+
+    def count(self, name):
+        return C.c_uint.in_dll(self.dll, name)
+
+    def wire(self, data=b"", steps=120):
+        ptr = self.dll.fixture_request(data, len(data), steps)
+        return C.string_at(ptr, self.dll.fixture_out_size())
+
+    def send(self, op, body=b"", steps=120):
+        self.id += 1
+        return sap.frames(self.wire(sap.request(op, self.id, self.epoch + body), steps=steps))
+
+    def until(self, events, kind, max_rounds=256):
+        for _ in range(max_rounds):
+            if any(f[:len(kind)] == kind for f in events):
+                return events
+            events.extend(sap.frames(self.wire()))
+        self.fail(f"missing {kind!r} in {events!r}")
+
+    def terminal(self, events, code, max_rounds=256):
+        events = self.until(events, (128,), max_rounds=max_rounds)
+        self.assertEqual([e[:3] for e in events if e[0] == 128], [(128, code, self.id)])
+        return b"".join(e[3][12:] for e in events if e[0] == 129)
+
+    def single_pass(self, body, code=0, max_rounds=512):
+        events = self.until(self.send(0x17, body), (128,), max_rounds=max_rounds)
+        self.assertEqual([e[:2] for e in events if e[:2] == (130, 3)], [])
+        self.assertEqual([e[:3] for e in events if e[0] == 128], [(128, code, self.id)])
+        return b"".join(e[3][12:] for e in events if e[0] == 129)
+
+    def put(self, name, data):
+        self.dll.fixture_put(b"0:/" + name, data, len(data))
+
+    def nor_bytes(self):
+        return bytes((C.c_ubyte * (EG_UNITS * self.UNIT_Z6)).in_dll(self.dll, "mock_nor"))
+
+    def li_bytes(self):
+        return bytes((C.c_ubyte * (LI_PAGES * LPAGE)).in_dll(self.dll, "mock_li"))
+
+    def read_view3(self):
+        buf = C.create_string_buffer(96)
+        self.assertEqual(self.dll.whiteboard_encode(3, buf, 96), 96)
+        return FlashFileTest.decode_view3(buf.raw)
+
+    def test_z6iii_flash_both_parallel_and_sequential_128k(self):
+        u = self.UNIT_Z6
+        live2 = bytes([(i * 11 + 9) & 0xff for i in range(u)])
+        self.dll.fixture_seed_nor(2, live2, u)  # Z6III unit 13
+        new_eg = mk_eg(bytes([(i * 5 + 1) & 0xff for i in range(2 * u + 444)]))
+        new_li = mk_li(b"".join(bytes([(0x60 + k) & 0xff]) * LPAGE for k in range(6)))
+        self.put(b"z6_eg.bi", new_eg + crc16_be(new_eg))
+        self.put(b"z6_li.bi", new_li + crc16_be(new_li))
+
+        # Parallel mode
+        self.count("flash_both_host_fail_smp").value = 0
+        rec = self.single_pass(b"\x06\x08z6_eg.biz6_li.bi", 0, max_rounds=512)
+        self.assertIn(b"DONE FLASH FILE", rec)
+        self.assertIn(b"unit=0000000d", rec)  # Z6III final unit = 11 + 2 = 13 (0x0d)
+        self.assertEqual(self.count("flash_both_host_parallel_used").value, 1)
+        self.assertEqual(self.nor_bytes()[:2 * u + 444], new_eg)
+        self.assertEqual(self.nor_bytes()[2 * u + 444:3 * u], live2[444:])
+        self.assertEqual(self.li_bytes()[:6 * LPAGE], new_li)
+        v3 = self.read_view3()
+        self.assertEqual((v3["kind"], v3["mode"], v3["result"]), (5, 1, 1))
+        self.assertEqual((v3["eg"]["unit"], v3["eg"]["step_total"]), (13, u))
+
+        # Sequential fallback
+        self.dll.fixture_reset_media()
+        self.dll.fixture_seed_nor(2, live2, u)
+        self.count("flash_both_host_fail_smp").value = 1
+        rec2 = self.single_pass(b"\x06\x08z6_eg.biz6_li.bi", 0, max_rounds=512)
+        self.assertIn(b"DONE FLASH FILE", rec2)
+        self.assertEqual(self.count("flash_both_host_parallel_used").value, 0)
+        v3s = self.read_view3()
+        self.assertEqual((v3s["kind"], v3s["mode"], v3s["result"]), (5, 2, 1))
+
+    def test_z6iii_flash_check_oversize_and_real_c200_c201_components(self):
+        u = self.UNIT_Z6
+        fn = self.dll.fixture_check_synthetic
+        fn.argtypes = [C.c_uint, C.c_char_p, C.c_uint, C.c_uint64]
+        fn.restype = C.c_uint
+        pfn = self.dll.fixture_plan_synthetic
+        pfn.argtypes = [C.c_uint, C.c_uint64]
+        pfn.restype = C.c_uint
+        a64_head = bytes.fromhex("df4f03d5") + bytes(28)
+        z6_eg_cap = 0x05980000 - (self.EG_BASE_Z6 * u)  # 0x5820000 = 92,405,760 B (705 units)
+        self.assertEqual(fn(1, a64_head, 32, z6_eg_cap + 3), 2)   # FF_CHK_OVERSIZE
+        self.assertEqual(pfn(1, z6_eg_cap + 3), 3)                # FLASH_FILE_SIZE (zero writes)
+        self.assertEqual(pfn(1, z6_eg_cap), 0)                    # exact Z6III R02 cap -> MORE
+
+        # Verify UPDATE_Z6III package verification (flash verify subop 1).
+        from test_client_update import package as make_update_pkg
+        self.put(b"Z6_3_200.DEC", make_update_pkg(model=2, wrapped=True))
+        vtxt = self.terminal(self.send(0x17, b"\x01Z6_3_200.DEC"), 0)
+        self.assertIn(b"PLAN EG eg2010_0200i1.bi", vtxt)
+        self.assertIn(b"DONE FLASH VERIFY members=5", vtxt)
+
+        # Optional: verify against REAL Z6III C2.00 EG and C2.01 LI if present on lab host.
+        lab_dir = Path(os.environ.get("SAPP_LAB_ANALYSIS", Path(__file__).resolve().parents[2] / "analysis"))
+        eg_real = lab_dir / "z6iii-20261103" / "firmware" / "components-200" / "eg2010_0200i1.bi"
+        li_real = lab_dir / "z6iii-20261103" / "firmware" / "components-201" / "li2010_0201i0.bi"
+        if eg_real.exists() and li_real.exists():
+            hf = self.dll.fixture_check_host_file
+            hf.argtypes = [C.c_uint, C.c_char_p, C.POINTER(C.c_uint64),
+                           C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.POINTER(C.c_uint32)]
+            hf.restype = C.c_uint
+            pb, un, fm, crc_out = C.c_uint64(), C.c_uint32(), C.c_uint32(), C.c_uint32()
+            self.assertEqual(hf(1, str(eg_real).encode(), C.byref(pb), C.byref(un), C.byref(fm), C.byref(crc_out)), 0)
+            self.assertEqual((pb.value, un.value, fm.value, crc_out.value), (0x54B719D, 678, 1, 0x904ED9E1))
+            self.assertEqual(hf(0, str(li_real).encode(), C.byref(pb), C.byref(un), C.byref(fm), C.byref(crc_out)), 0)
+            self.assertEqual((pb.value, un.value, fm.value), (0x1A1F000, 13374, 1))
+
+    def test_z6iii_patch_apply_history_revert_and_cross_model_rejection(self):
+        from test_sappatch import build_bundle, package, EG, NISI, FW as ZR_FW
+
+        def make_bundle(*members):
+            with tempfile.TemporaryDirectory() as td:
+                paths = []
+                for idx, mem in enumerate(members):
+                    p = Path(td) / f"m{idx}.spt"
+                    p.write_bytes(mem)
+                    paths.append(p)
+                out = Path(td) / "z6iii.zplugin"
+                build_bundle(paths, out)
+                return out.read_bytes()
+
+        u = self.UNIT_Z6
+        eg_stock = bytes([(i * 19 + 5) & 0xff for i in range(2 * u)])
+        self.dll.fixture_seed_nor(0, eg_stock[:u], u)
+        self.dll.fixture_seed_nor(1, eg_stock[u:], u)
+        li0 = bytes([0x41]) * LPAGE
+        li2 = bytes([0x63]) * LPAGE
+        self.dll.fixture_seed_li(0, li0, LPAGE)
+        self.dll.fixture_seed_li(2, li2, LPAGE)
+        li_stock = li0 + bytes(LPAGE) + li2 + bytes(LPAGE)
+        self.dll.fixture_setup_spy_regions(self.FW_Z6)
+
+        for fname, blob in (
+            (b"zr_wrong.spt", package(eg_stock, [(8, b"NOPE")], EG, model="ZR", fw=ZR_FW)),
+            (b"z8_wrong.spt", package(eg_stock, [(8, b"NOPE")], EG, model="Z8", fw=0x0003000B)),
+            (b"z6_badfw.spt", package(eg_stock, [(8, b"NOPE")], EG, model="Z6III", fw=self.FW_Z6 + 1)),
+        ):
+            self.put(fname, blob)
+            self.dll.fixture_clear_spy_counts()
+            err = self.terminal(self.send(0x15, fname), 4)
+            self.assertIn(b"PLUGIN metadata=fail error=target", err)
+            self.assertEqual(self.count("shared_nor_reads").value, 0)
+            self.assertEqual(self.count("mutations").value, 0)
+
+        eg_mem = package(eg_stock, [(16, b"Z6-PATCH-U11"), (u + 24, b"Z6-PATCH-U12")],
+                         EG, model="Z6III", fw=self.FW_Z6)
+        li_mem = package(li_stock, [(LPAGE + 8, b"Z6-HOLE-FILL"), (2 * LPAGE + 4, b"Z6-LI2")],
+                         NISI, model="Z6III", fw=self.FW_Z6)
+        self.put(b"z6_ok.zplugin", make_bundle(eg_mem, li_mem))
+
+        chk = self.terminal(self.send(0x14, b"z6_ok.zplugin"), 0)
+        self.assertIn(b'PLUGIN metadata=ok vendor="Nikon" model="Z6III" firmware=00020000', chk)
+        self.assertIn(b"DONE PLUGIN CHECK", chk)
+
+        res = self.terminal(self.send(0x15, b"z6_ok.zplugin"), 0)
+        self.assertIn(b'PLUGIN metadata=ok vendor="Nikon" model="Z6III" firmware=00020000 members=00000002', res)
+        self.assertIn(b"DONE PLUGIN active", res)
+        self.assertEqual(self.nor_bytes()[16:28], b"Z6-PATCH-U11")
+        self.assertEqual(self.nor_bytes()[u + 24:u + 36], b"Z6-PATCH-U12")
+        self.assertEqual(self.li_bytes()[LPAGE + 8:LPAGE + 20], b"Z6-HOLE-FILL")
+
+        hist = self.terminal(self.send(0x18), 0)
+        self.assertIn(b'vendor="Nikon" model="Z6III" firmware=00020000', hist)
+        self.assertIn(b"phase=ACTIVE", hist)
+        self.assertIn(b"revertable=yes", hist)
+
+        rev = self.terminal(self.send(0x16), 0)
+        self.assertIn(b"DONE PLUGIN REVERT stock", rev)
+        self.assertEqual(self.nor_bytes()[:2 * u], eg_stock)
+        self.assertEqual(self.li_bytes()[:4 * LPAGE], li_stock)
+        mapped = list((C.c_ubyte * LI_PAGES).in_dll(self.dll, "mock_li_mapped"))[:4]
+        self.assertEqual(mapped, [1, 0, 1, 0])
+
+    def test_z6iii_flash_wipes_history_and_history_purge(self):
+        """Directive 1 & 2: history purge discards SAPHIST2 without NOR writes;
+        flash eg/li/both wipes occupied history down to WB_EMPTY."""
+        from test_sappatch import package, EG
+        u = self.UNIT_Z6
+        eg_stock = bytes([(i * 13 + 7) & 0xff for i in range(2 * u)])
+        li_stock = b"NISI" + bytes(LPAGE - 4) + bytes([0x33]) * LPAGE
+        self.dll.fixture_seed_nor(0, eg_stock[:u], u)
+        self.dll.fixture_seed_nor(1, eg_stock[u:], u)
+        self.dll.fixture_seed_li(0, li_stock[:LPAGE], LPAGE)
+        self.dll.fixture_seed_li(1, li_stock[LPAGE:], LPAGE)
+        self.dll.fixture_setup_spy_regions(self.FW_Z6)
+
+        patch_blob = package(eg_stock, [(32, b"Z6-HIST-WIPE")], EG, model="Z6III", fw=self.FW_Z6)
+        self.put(b"wipe.spt", patch_blob)
+        eg_new = bytes([(i * 29 + 3) & 0xff for i in range(u)])
+        li_new = b"NISI" + bytes([0x5a]) * (2 * LPAGE - 4)
+        self.put(b"eg_new.bi", eg_new)
+        self.put(b"li_new.bi", li_new)
+
+        # 1) Apply plugin, then verify history purge (0x18 subop 1) clears NAND history without touching NOR.
+        self.assertIn(b"DONE PLUGIN active", self.terminal(self.send(0x15, b"wipe.spt"), 0))
+        self.assertIn(b"HISTORY state=present", self.terminal(self.send(0x18), 0))
+        muts_before = self.count("mutations").value
+        purged = self.terminal(self.send(0x18, b"\x01"), 0)
+        self.assertIn(b"HISTORY state=empty purged=1", purged)
+        self.assertEqual(self.count("mutations").value, muts_before)
+        self.assertEqual(self.nor_bytes()[32:44], b"Z6-HIST-WIPE")
+        self.assertIn(b"HISTORY state=empty", self.terminal(self.send(0x18), 0))
+        self.assertEqual(self.dll.nand_history_mapped(), 0)
+
+        # 2) Default flash EG / LI / BOTH validate inputs, emit stage milestones,
+        #    and wipe an occupied SAPHIST2 archive down to WB_EMPTY;
+        #    flash --force (subops 10/11/12) skips BOTH verify AND history purge!
+        raw_bad_eg = bytes([0x22]) * u        # invalid AArch64 first word (op0=1 < 4)
+        raw_bad_li = bytes([0xaa]) * (2 * LPAGE)  # missing "NISI" magic
+        self.put(b"raw_eg.bi", raw_bad_eg)
+        self.put(b"raw_li.bi", raw_bad_li)
+
+        # (2a) Default flash rejects invalid inputs with ZERO writes and preserves history!
+        self.dll.fixture_seed_nor(0, eg_stock[:u], u)
+        self.dll.fixture_seed_nor(1, eg_stock[u:], u)
+        self.assertIn(b"DONE PLUGIN active", self.terminal(self.send(0x15, b"wipe.spt"), 0))
+        mapped_before = self.dll.nand_history_mapped()
+        self.assertGreater(mapped_before, 0)
+        muts_before = self.count("mutations").value
+
+        enc_magic = bytes([
+            0x42, 0x06, 0x01, 0xf5, 0x7f, 0x69, 0x30, 0x8e,
+            0xab, 0x4d, 0x2a, 0x4e, 0xa3, 0xf4, 0x86, 0xe2,
+            0x56, 0xd9, 0x3c, 0x6d, 0x8f, 0x16, 0x5c, 0x96,
+            0x8e, 0x99, 0xe4, 0xd2, 0x0a, 0x02, 0x9f, 0xb3,
+        ]) + bytes(4064)
+        bad_ver_eg = bytearray(u)
+        bad_ver_eg[0:4] = A64_HEAD
+        bad_ver_eg[-15:-2] = b"Ver.02.00.i1\x00"
+        bad_ver_eg[-2:] = b"\xde\xad"
+        self.put(b"enc.bi", enc_magic)
+        self.put(b"empty.bi", b"")
+        self.put(b"badver.bi", bytes(bad_ver_eg))
+        self.put(b"misli.bi", b"NISI" + bytes(LPAGE + 5 - 4))
+
+        for body, want_err in (
+            (b"\x04empty.bi", b"check empty.bi invalid empty"),
+            (b"\x04enc.bi", b"check enc.bi invalid encrypted package"),
+            (b"\x04li_new.bi", b"check li_new.bi invalid li in eg slot"),
+            (b"\x04raw_eg.bi", b"check raw_eg.bi invalid bad header"),
+            (b"\x04badver.bi", b"check badver.bi invalid trailer"),
+            (b"\x04missing.bi", b"check missing.bi invalid open"),
+            (b"\x05raw_li.bi", b"check raw_li.bi invalid bad header"),
+            (b"\x05misli.bi", b"check misli.bi invalid size"),
+            (b"\x06\x09raw_eg.biraw_li.bi", b"check raw_eg.bi invalid bad header"),
+        ):
+            out = self.single_pass(body, code=4)
+            self.assertIn(want_err, out)
+            self.assertIn(b"changed_possible=00000000", out)
+            self.assertNotIn(b"FLASH FILE eg", out)
+            self.assertNotIn(b"FLASH FILE li", out)
+            self.assertNotIn(b"DONE FLASH FILE", out)
+            self.assertNotIn(b"stage=purge", out)
+        self.assertEqual(self.count("mutations").value, muts_before)
+        self.assertEqual(self.dll.nand_history_mapped(), mapped_before)
+        self.assertIn(b"HISTORY state=present", self.terminal(self.send(0x18), 0))
+
+        # (2b) flash --force (subops 10/11/12) skips verify AND skips history purge!
+        for label, body in (
+            ("force-eg", bytes([10]) + b"raw_eg.bi"),
+            ("force-li", bytes([11]) + b"raw_li.bi"),
+            ("force-both", bytes([12, len(b"raw_eg.bi")]) + b"raw_eg.bi" + b"raw_li.bi"),
+        ):
+            out = self.single_pass(body, code=0)
+            self.assertNotIn(b"check ", out, label)
+            self.assertNotIn(b"stage=verify", out, label)
+            self.assertNotIn(b"stage=purge", out, label)
+            self.assertNotIn(b"FLASH history_purged=", out, label)
+            self.assertIn(b"FLASH stage=flash status=done", out, label)
+            self.assertIn(b"DONE FLASH FILE", out, label)
+            buf3 = C.create_string_buffer(96)
+            self.assertEqual(self.dll.whiteboard_encode(3, buf3, 96), 96)
+            self.assertTrue(buf3.raw[3] & 0x08, f"{label}: View 3 force flag bit 3 not set")
+            self.assertEqual(self.dll.nand_history_mapped(), mapped_before, label)
+            self.assertIn(b"HISTORY state=present", self.terminal(self.send(0x18), 0), label)
+
+        self.assertEqual(self.nor_bytes()[:u], raw_bad_eg)
+        self.assertEqual(self.li_bytes()[:2 * LPAGE], raw_bad_li)
+
+        # (2c) Malformed --force wire requests (subops 10/11/12) rejected with SAP1_BAD_ARGS.
+        for bad in (b"\x0a", b"\x0b", b"\x0c", b"\x0c\x00a", b"\x0c\x03abc", b"\x0a../x"):
+            reply = self.send(0x17, bad)
+            self.assertEqual(reply[-1][:3], (128, 1, self.id), bad)
+
+        # Clear the history preserved by --force before testing default flash wipe in (2d).
+        self.assertIn(b"HISTORY state=empty purged=1", self.terminal(self.send(0x18, b"\x01"), 0))
+
+        # (2d) Default flash EG / LI / BOTH emit full 3-stage progress and wipe occupied history to WB_EMPTY.
+        for label, body in (
+            ("eg", bytes([4]) + b"eg_new.bi"),
+            ("li", bytes([5]) + b"li_new.bi"),
+            ("both", bytes([6, len(b"eg_new.bi")]) + b"eg_new.bi" + b"li_new.bi"),
+        ):
+            self.dll.fixture_seed_nor(0, eg_stock[:u], u)
+            self.dll.fixture_seed_nor(1, eg_stock[u:], u)
+            self.assertIn(b"DONE PLUGIN active", self.terminal(self.send(0x15, b"wipe.spt"), 0), label)
+            self.assertGreater(self.dll.nand_history_mapped(), 0, label)
+            out = self.single_pass(body, code=0)
+            self.assertIn(b" valid form=raw", out, label)
+            self.assertIn(b"FLASH stage=flash status=done", out, label)
+            self.assertIn(b"FLASH stage=purge status=start", out, label)
+            self.assertIn(b"FLASH stage=purge status=done discarded=", out, label)
+            self.assertIn(b"FLASH history_purged=", out, label)
+            # Ordering: verify -> flash done -> purge start -> purge done -> DONE FLASH FILE
+            self.assertLess(out.index(b" valid form=raw"), out.index(b"FLASH stage=flash status=done"), label)
+            self.assertLess(out.index(b"FLASH stage=flash status=done"), out.index(b"FLASH stage=purge status=start"), label)
+            self.assertLess(out.index(b"FLASH stage=purge status=start"), out.index(b"FLASH stage=purge status=done"), label)
+            self.assertLess(out.index(b"FLASH stage=purge status=done"), out.index(b"DONE FLASH FILE"), label)
+            self.assertEqual(self.dll.nand_history_mapped(), 0, label)
+            self.assertIn(b"HISTORY state=empty", self.terminal(self.send(0x18), 0), label)
+            buf3 = C.create_string_buffer(96)
+            self.assertEqual(self.dll.whiteboard_encode(3, buf3, 96), 96)
+            self.assertFalse(buf3.raw[3] & 0x08, f"{label}: View 3 force flag bit 3 should be 0")
+
+        # (2e) Default flash when history is ALREADY empty still emits purge start -> done (discarded=0).
+        out_empty = self.single_pass(bytes([4]) + b"eg_new.bi", code=0)
+        self.assertIn(b"FLASH stage=purge status=start", out_empty)
+        self.assertIn(b"FLASH stage=purge status=done discarded=00000000", out_empty)
+        self.assertNotIn(b"FLASH history_purged=", out_empty)
+
+        # (2f) Default flash mid-write failure does NOT purge revert history!
+        self.dll.fixture_seed_nor(0, eg_stock[:u], u)
+        self.dll.fixture_seed_nor(1, eg_stock[u:], u)
+        self.assertIn(b"DONE PLUGIN active", self.terminal(self.send(0x15, b"wipe.spt"), 0))
+        mapped_mid = self.dll.nand_history_mapped()
+        self.assertGreater(mapped_mid, 0)
+        self.count("eg_prog_faults").value = 6
+        out_fail = self.single_pass(bytes([4]) + b"eg_new.bi", code=4)
+        self.assertIn(b"FLASH stage=flash status=error detail=", out_fail)
+        self.assertNotIn(b"stage=purge", out_fail)
+        self.assertEqual(self.dll.nand_history_mapped(), mapped_mid)
+        self.assertIn(b"HISTORY state=present", self.terminal(self.send(0x18), 0))
 
 
 if __name__ == "__main__":

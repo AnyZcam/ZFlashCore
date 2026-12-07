@@ -10,7 +10,7 @@
 #include "usb/cdc.h"
 #include "usb/usb.h"
 #include "ff.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include <string.h>
 
 enum card_phase {
@@ -322,9 +322,9 @@ int client_card_read_at(void *ctx,uint64_t at,void *dst,unsigned n) {
     /* Large 4 KiB-aligned whole-sector reads (e.g. 128 KiB EG units, FF_SCAN
      * into nor_upload_buffer, or batched LI reads) DMA directly into dst
      * without double-copying through file_window. */
-    if (n>=FILE_WINDOW && !((uintptr_t)out & (NVME_PAGE-1u)) && !(at & (NVME_SECTOR-1u)) &&
+    if (n>=FILE_WINDOW && !((uintptr_t)out & (BLK_PAGE-1u)) && !(at & (BLK_SECTOR-1u)) &&
         ((uintptr_t)out+n <= (uintptr_t)file_window || (uintptr_t)out >= (uintptr_t)file_window+sizeof file_window)) {
-        unsigned bulk=n & ~(NVME_PAGE-1u);
+        unsigned bulk=n & ~(BLK_PAGE-1u);
         patch_control_point();
         if (whiteboard_cancelled()) return 1;
         reading_file=1;
@@ -386,7 +386,7 @@ int client_card_rx_acquire(FIL *file,uint8_t *stage,unsigned *used,unsigned left
     *out=(struct card_rx_chunk){0};
     if (!want) return 1;
     if (file && want==CDC_STREAM_CHUNK && !*used &&
-        !(f_tell(file)&(NVME_PAGE-1u)) && cdc_rx_lend(&out->lease)) {
+        !(f_tell(file)&(BLK_PAGE-1u)) && cdc_rx_lend(&out->lease)) {
         out->data=out->lease.data;
         out->length=want;
         out->lent=1;
@@ -408,7 +408,7 @@ FRESULT client_card_rx_write(FIL *file,const struct card_rx_chunk *chunk,UINT *w
         /* Failures quarantine first. Only explicit all-queue retirement may
          * release them; an uncertain timeout cannot recycle DMA. */
         if (r!=FR_OK || n!=chunk->length) (void)cdc_rx_release(&chunk->lease,0);
-        unsigned retired=nvme_dma_retired();
+        unsigned retired=blk_dma_retired();
         (void)cdc_rx_release(&chunk->lease,retired);
         if (!retired && r==FR_OK) r=FR_DISK_ERR;
     }
@@ -445,7 +445,7 @@ void client_card_upload(const char *name,uint32_t size,const uint8_t sha[32]) {
     w.armed=1;
 #endif
 }
-#if defined(PAYLOAD_MODEL_ZR)
+#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
 static void print_size(unsigned n) {
     char s[11], *p=s+sizeof s-1;
     *p=0;
@@ -465,7 +465,7 @@ static void print_crc16(uint16_t crc) {
     hex[4]=0; shell_out(hex);
 }
 static void package_report(void) {
-    static const char *const roles[UPDATE_ROLES]={"VR","TOUCH","LI","EX","EG"};
+    static const char *const roles[UPDATE_ROLES]={"VR","TOUCH","LI","EX","EG","GPS"};
     const struct update_plan *p=&w.update;
     while (w.used<UPDATE_ROLES) {
         unsigned role=w.used++;
@@ -522,6 +522,16 @@ static void package_step(void) {
     if (phase==PACKAGE_OPEN) {
 #ifdef PAYLOAD_MODEL_ZR
         result=update_plan_open(p,&file,UPDATE_ZR);
+#elif defined(PAYLOAD_MODEL_Z8)
+        result=update_plan_open(p,&file,UPDATE_Z8);
+#elif defined(PAYLOAD_MODEL_ZF)
+        result=update_plan_open(p,&file,UPDATE_ZF);
+#elif defined(PAYLOAD_MODEL_Z5II)
+        result=update_plan_open(p,&file,UPDATE_Z5II);
+#elif defined(PAYLOAD_MODEL_Z9)
+        result=update_plan_open(p,&file,UPDATE_Z9);
+#else
+        result=update_plan_open(p,&file,UPDATE_Z6III);
 #endif
         phase=PACKAGE_CHECK;
         whiteboard_writer()->job.step_total=p->body_bytes;
@@ -642,7 +652,7 @@ void client_card_hash(const char *name) {
 void client_card_step(void) {
     uint8_t c;
     if (phase!=DRAIN && whiteboard_cancelled()) { cancel_request(); return; }
-#if defined(PAYLOAD_MODEL_ZR)
+#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
     if (phase>=PACKAGE_OPEN && phase<=PACKAGE_REPORT) {
         patch_control_point();
         if (!cdc_connected() || cdc_generation()!=whiteboard_get()->origin_gen) { client_card_cancel(); return; }
@@ -745,7 +755,7 @@ void client_card_step(void) {
         if (chunk.length) {
             w.crc=card_chunk_crc(w.crc,chunk.data,chunk.length);
             if (!cdc_connected() || cdc_generation()!=whiteboard_get()->origin_gen) {
-                if (chunk.lent) (void)cdc_rx_release(&chunk.lease,nvme_dma_retired());
+                if (chunk.lent) (void)cdc_rx_release(&chunk.lease,blk_dma_retired());
                 client_card_cancel(); return;
             }
             UINT written=0;
@@ -781,7 +791,7 @@ void client_card_step(void) {
         if (chunk.length) {
             sha256_update(&w.sha_ctx,chunk.data,chunk.length);
             if (!cdc_connected() || cdc_generation()!=whiteboard_get()->origin_gen) {
-                if (chunk.lent) (void)cdc_rx_release(&chunk.lease,nvme_dma_retired());
+                if (chunk.lent) (void)cdc_rx_release(&chunk.lease,blk_dma_retired());
                 client_card_cancel(); return;
             }
             UINT written=0;

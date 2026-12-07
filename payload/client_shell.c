@@ -7,7 +7,7 @@
 #include "client_card.h"
 #include "shell.h"
 #include "patch_job.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "nor.h"
 #include "perf.h"
 #include "usb/cdc.h"
@@ -97,7 +97,7 @@ static void dispatch(int busy) {
         if (r.mode==CLIENT_STATUS || (r.op==CLIENT_REVERT && r.mode==CLIENT_LIST))
             client_execute(&r,0,0);
         else shell_out("ERR busy\r\n");
-    } else client_execute(&r,!term.fs && nvme_is_ready(),term.skip_lf);
+    } else client_execute(&r,!term.fs && blk_is_ready(),term.skip_lf);
     term.prompt=!busy;
 }
 static void input(int busy) {

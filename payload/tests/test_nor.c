@@ -72,6 +72,10 @@ static void test_sfdp_probe(void) {
         assert(commands[7]==(frame==NOR_PROBE_DDR ? 0x9fb30401u : 0x9fb30001u));
         assert(!model_mutations && model_reg_writes==15 && !model_array_reads && !model_array_writes);
     }
+    /* GigaDevice GD25LX/GD55LX 1Gbit (Zf): manufacturer 0xc8, type 0x68, capacity 0x1b. */
+    nor_model_reset(); nor_trace_enabled=1; model_framing=NOR_PROBE_DDR;
+    model_vcr0=0xe7; model_jedec=0x101b68c8u;
+    assert(nor_sfdp_probe(NOR_PROBE_DDR,&s)==NOR_OK && s.qualified && s.jedec==0x101b68c8u);
     nor_model_reset(); nor_trace_enabled=1;
     assert(nor_sfdp_probe(NOR_PROBE_SDR3,&s)==NOR_OK && !s.qualified && !s.density_read);
     assert(writes(NOR_CONTROL+0x90,commands)==7 && commands[6]==0x9fb30001u);
@@ -102,6 +106,13 @@ static void test_shared_flash_ops(void) {
     committed = 1;
     assert(nor_flash_erase(0) == NOR_ARGUMENT && !model_reg_writes && !model_mutations);
     assert(nor_flash_program(0, unit_buf, NOR_UNIT) == NOR_ARGUMENT && !model_reg_writes && !model_mutations);
+    /* Tail calibration/identity units [NOR_EG_END/NOR_UNIT, NOR_BOUND/NOR_UNIT) refused with zero MMIO. */
+    const unsigned tail = NOR_EG_END / NOR_UNIT;
+    const unsigned last_u = NOR_BOUND / NOR_UNIT - 1u;
+    assert(nor_flash_erase(tail) == NOR_ARGUMENT && !model_reg_writes && !model_mutations);
+    assert(nor_flash_program(tail, unit_buf, NOR_UNIT) == NOR_ARGUMENT && !model_reg_writes && !model_mutations);
+    assert(nor_flash_erase(last_u) == NOR_ARGUMENT && !model_reg_writes && !model_mutations);
+    assert(nor_flash_program(last_u, unit_buf, NOR_UNIT) == NOR_ARGUMENT && !model_reg_writes && !model_mutations);
     assert(nor_flash_program(ord, unit_buf, NOR_UNIT - 4) == NOR_ARGUMENT && !model_reg_writes);
 
     /* Shared erase skips redundant internal readback verify. */
@@ -210,7 +221,24 @@ int main(void) {
     assert(model_reg_writes==before);
     assert(!nor_span(UINT32_MAX,1) && !nor_span(NOR_BOUND,1) && !nor_span(0,0));
     assert(nor_span(NOR_BOUND-1,1) && !nor_span(NOR_BOUND-1,2));
-    for (unsigned i=0;i<NOR_BOOT_END/NOR_UNIT+2;++i) assert(nor_danger(i)==(i<NOR_BOOT_END/NOR_UNIT));
+    for (unsigned i=0;i<=NOR_BOUND/NOR_UNIT;++i) {
+        int want = (i < NOR_BOOT_END/NOR_UNIT) || (i >= NOR_EG_END/NOR_UNIT);
+        assert(nor_danger(i) == want);
+    }
+    assert(nor_danger(UINT32_MAX) == 1);
+    assert(!strcmp(nor_danger_label(0), "firststage/bootloader"));
+#ifdef PAYLOAD_MODEL_Z9
+    assert(!strcmp(nor_danger_label(0x080000u / NOR_UNIT), "boot parameters"));
+    assert(!strcmp(nor_danger_label(0x090000u / NOR_UNIT), "boot parameters"));
+#else
+    assert(!strcmp(nor_danger_label(0xe0000u / NOR_UNIT), "boot parameters"));
+#endif
+    assert(!strcmp(nor_danger_label(1), "bootloader"));
+    assert(nor_danger_label(NOR_BOOT_END / NOR_UNIT) == NULL);
+    assert(nor_danger_label(NOR_EG_END / NOR_UNIT - 1u) == NULL);
+    assert(!strcmp(nor_danger_label(NOR_EG_END / NOR_UNIT), "calibration/identity tail"));
+    assert(!strcmp(nor_danger_label(NOR_BOUND / NOR_UNIT - 1u), "calibration/identity tail"));
+    assert(nor_danger_label(NOR_BOUND / NOR_UNIT) == NULL);
     puts("PASS NOR sequences: ID;64/128KiB erase geometry;256B first/full/tail program; fresh acknowledgments; strict spans; all-FF precondition; whole-unit readback; zero GIC writes");
     uint32_t failures[]={0x9eb30401,0x06000001,0x50000001,0xdc0b0001,0x05930401,0x70930401,0x04000001};
     for (unsigned i=0;i<sizeof failures/sizeof failures[0];++i) {

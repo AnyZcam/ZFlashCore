@@ -15,7 +15,9 @@ extern void patch_fixture_power_loss(void);
 #define FW 0x1000au
 #define SLOT 890u
 #define EG 0x160000u
-#define SCRATCH (885u * NOR_UNIT)
+/* Synthetic second NOR region inside ZR's writable EG window (u15) for multi-region fixture tests. */
+#define TEST_NOR_AUX UINT32_C(0x80000001)
+#define SCRATCH (15u * NOR_UNIT)
 static uint8_t flash_eg[2 * NOR_UNIT], scratch[NOR_UNIT], slot[NOR_UNIT], nand[4 * 2048];
 static uint8_t mapping[4];
 uint8_t nor_upload_buffer[NOR_UNIT];
@@ -366,7 +368,7 @@ void fixture_reset(void) {
     history_reads=history_mounts=0;
     seq=123; memset(hist_mapped,0,sizeof hist_mapped);
     for (unsigned i = 0; i < 3; ++i) {
-        uint32_t ids[] = {PATCH_EG, PATCH_ZR_885, PATCH_NISI}, bases[] = {EG, SCRATCH, 0};
+        uint32_t ids[] = {PATCH_EG, TEST_NOR_AUX, PATCH_NISI}, bases[] = {EG, SCRATCH, 0};
         const uint8_t *data[] = {flash_eg, scratch, nand};
         uint32_t lengths[] = {sizeof flash_eg - 73, sizeof scratch, sizeof nand};
         regions[i] = (struct patch_region){.vendor = PAYLOAD_VENDOR_NAME,

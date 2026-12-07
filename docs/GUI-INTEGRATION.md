@@ -1,38 +1,29 @@
-# GUI Integration Guide (`zfc` Subprocess Contract)
+# GUI Integration Guide (`sapp` Subprocess Contract)
 
-End-to-end integration manual for desktop GUI applications controlling a device running `ZFlashCore` (post-SAPLUGIN-v6 production builds).
+End-to-end integration manual for desktop GUI applications controlling a camera running `sappOS` (post-SAPLUGIN-v6 production builds).
 
-- **Architecture:** There is **no background daemon**. The GUI invokes the compiled `zfc` CLI binary (`ZFlashCli`) as a subprocess and communicates via line-delimited JSON (NDJSON) on `stdout` and `stderr`, plus process exit codes.
-- **Ground truth sources:** `ZFlashCli/{main.go,ops.go,session.go,views.go}`, [payload/client_framed_dispatch.c](../payload/client_framed_dispatch.c), [payload/client_whiteboard.c](../payload/client_whiteboard.c), [payload/sap1_registry.h](../payload/sap1_registry.h).
+- **Architecture:** There is **no `sappd` background daemon**. The GUI invokes the compiled `sapp` CLI binary ([host/sapp-client/](../host/sapp-client/)) as a subprocess and communicates via line-delimited JSON (NDJSON) on `stdout` and `stderr`, plus process exit codes.
+- **Ground truth sources:** [host/sapp-client/main.go](../host/sapp-client/main.go), [host/sapp-client/ops.go](../host/sapp-client/ops.go), [host/sapp-client/session.go](../host/sapp-client/session.go), [host/sapp-client/views.go](../host/sapp-client/views.go), [payload/client_framed_dispatch.c](../payload/client_framed_dispatch.c), [payload/client_whiteboard.c](../payload/client_whiteboard.c), [payload/sap1_registry.h](../payload/sap1_registry.h).
 
 ---
-
-## Naming Conventions
-
-| Component | Name | Notes |
-|---|---|---|
-| GUI application | **ZFlashKit** | The desktop app you are building. |
-| Device payload | **ZFlashCore** | The embedded system running on the device. **Loader constraint:** the payload file on the card MUST be named `SAPPLED*.BIN` — the canonical release artifact is `SAPPLED-ZFLASHCORE-<MODEL>.BIN` (e.g. `SAPPLED-ZFLASHCORE-M1.BIN`) — the boot image loader matches that prefix, and any other name is invisible to it. Basename must stay <= 60 bytes. "ZFlashCore" is the product name; the `SAPPLED` filename prefix is the loader requirement. |
-| Host CLI | **`zfc`** | The compiled Go binary your GUI embeds as a subprocess. Distributed as `zfc-darwin-arm64` / `zfc-linux-amd64` / `zfc-windows-amd64.exe`. |
-| Plugin wire format | SAPLUGIN (v6 single / v7 bundle) | `"ZPLUGIN\0"` magic; see [SAPLUGIN-SCHEMA.md](./SAPLUGIN-SCHEMA.md). |
 
 ## 1. Device Discovery, Transports, and Locking
 
 ### 1.1 USB Identity and Endpoints
 
-The device enumerates as USB VID:PID **`1209:0001`** exposing:
+The camera enumerates as USB VID:PID **`1209:0001`** exposing:
 1. **USB CDC ACM serial port (bulk IN/OUT):** Carries the framed SAP1 v1 protocol (`HELLO`, commands, streams, sideband `STATUS`/`CANCEL`).
 2. **Vendor EP0 / WinUSB status interface (`MI_02`):** Read-only RAM whiteboard snapshots (`bmRequestType=0xc0`, `bRequest=0x53`, `wValue=1`, `wIndex=<view 0..4>`). Never mutates device state and never takes the serial lock.
 
 ### 1.2 Per-Platform Port Discovery, Locking, and EP0 Behavior
 
-Every non-EP0 `zfc` invocation acquires an exclusive host lock, opens the serial port, pulses DTR low/high to start a fresh CDC epoch, sends binary `HELLO`, executes its command(s) sequentially, and closes the port and lock on exit.
+Every non-EP0 `sapp` invocation acquires an exclusive host lock, opens the serial port, pulses DTR low/high to start a fresh CDC epoch, sends binary `HELLO`, executes its command(s) sequentially, and closes the port and lock on exit.
 
 | Platform | Serial Port Selection (`--tty` or `$SAPP_TTY`) | Host Single-Client Lock (`--lock` or `$SAPP_LOCK`) | EP0 (`--ep0`) Support | In-Session Progress Source |
 |---|---|---|---|---|
-| **Linux** | Default fallback: `/dev/serial/by-id/usb-1209_0001-if00` | `flock` on `/tmp/zfc-<resolved_tty_basename>.lock` (symlinks resolved so `by-id` and `ttyACM0` share one lock) | **Yes** (usbfs; install `ZFlashCli/99-zfc-usb.rules` once for non-root access). Lone `zfc status` auto-falls back to EP0 when another process holds the lock (unless `--no-ep0`). | Background EP0 poller (`--poll-interval`, default `500ms`) reading view 0 + view 3; falls back to CDC sideband `STATUS` if usbfs unavailable. |
-| **macOS** | **Required** (no default). Enumerate `/dev/tty.usbmodem*` or `/dev/cu.usbmodem*` and pass `--tty`. | `flock` on `/tmp/zfc-<resolved_tty_basename>.lock` | **No** (`--ep0` returns `result="UNAVAILABLE"`, `data.available=false`, `exit=0`). | CDC sideband `STATUS` (`5s` default; clamped to `500ms..5s` for `install`, `revert`, `flash both`). |
-| **Windows** | **Required** (no default). Enumerate `COMn` (`COM10+` supported; `zfc` prepends `\\.\`). | Exclusive delete-on-close handle `%TEMP%\zfc-COMn.lock` (explicit `--lock` uses `LockFileEx`). | **Yes** via WinUSB `MI_02` GUID `{C2AEA90F-360B-4643-ACFA-0597F439EC54}` (WCID auto-binds). Pass `--tty COMn` alongside `--ep0` if multiple devices are attached. | CDC sideband `STATUS` (leaves WinUSB `MI_02` free so external `--ep0` observers can poll concurrently). |
+| **Linux** | Default fallback: `/dev/serial/by-id/usb-1209_0001-if00` | `flock` on `/tmp/sapp-<resolved_tty_basename>.lock` (symlinks resolved so `by-id` and `ttyACM0` share one lock) | **Yes** (usbfs; install [host/99-sapp-usb.rules](../host/99-sapp-usb.rules) once for non-root access). Lone `sapp status` auto-falls back to EP0 when another process holds the lock (unless `--no-ep0`). | Background EP0 poller (`--poll-interval`, default `500ms`) reading view 0 + view 3; falls back to CDC sideband `STATUS` if usbfs unavailable. |
+| **macOS** | **Required** (no default). Enumerate `/dev/tty.usbmodem*` or `/dev/cu.usbmodem*` and pass `--tty`. | `flock` on `/tmp/sapp-<resolved_tty_basename>.lock` | **No** (`--ep0` returns `result="UNAVAILABLE"`, `data.available=false`, `exit=0`). | CDC sideband `STATUS` (`5s` default; clamped to `500ms..5s` for `install`, `revert`, `flash both`). |
+| **Windows** | **Required** (no default). Enumerate `COMn` (`COM10+` supported; `sapp` prepends `\\.\`). | Exclusive delete-on-close handle `%TEMP%\sapp-COMn.lock` (explicit `--lock` uses `LockFileEx`). | **Yes** via WinUSB `MI_02` GUID `{C2AEA90F-360B-4643-ACFA-0597F439EC54}` (WCID auto-binds). Pass `--tty COMn` alongside `--ep0` if multiple cameras are attached. | CDC sideband `STATUS` (leaves WinUSB `MI_02` free so external `--ep0` observers can poll concurrently). |
 
 ### 1.3 Useful Global Flags (Must Appear Before the Command)
 
@@ -59,7 +50,7 @@ Durations accept Go duration strings (`500ms`, `10s`, `5m`) or bare positive sec
 
 ## 2. Subprocess JSON-Lines Protocol (`stdout` / `stderr` / Exit Codes)
 
-Spawn `zfc` with separate pipes for `stdout` and `stderr`, reading both streams concurrently line-by-line (UTF-8 JSON objects, one per `\n`). Never block reading `stdout` until exit without draining `stderr` — long jobs emit progress lines continuously on `stderr`.
+Spawn `sapp` with separate pipes for `stdout` and `stderr`, reading both streams concurrently line-by-line (UTF-8 JSON objects, one per `\n`). Never block reading `stdout` until exit without draining `stderr` — long jobs emit progress lines continuously on `stderr`.
 
 ### 2.1 `stdout` — Command Result Records (`result`)
 
@@ -79,7 +70,7 @@ Each executed command emits **one** JSON object on `stdout`:
   "sent": true,
   "in_doubt": false,
   "retry_safe": null,
-  "text": "PLUGIN metadata=ok vendor=\"Vendor\" model=\"M1\" firmware=0001000a members=00000001\r\n...\r\nDONE PLUGIN active\r\n"
+  "text": "PLUGIN metadata=ok vendor=\"Nikon\" model=\"ZR\" firmware=0001000a members=00000001\r\n...\r\nDONE PLUGIN active\r\n"
 }
 ```
 
@@ -150,46 +141,46 @@ Production builds (`PAYLOAD_DEV_EXTRACT=0`, `hello.data.dev == false`, `ver.data
 
 Wire `HELLO` bitmap for production builds: bytes `[0]=0x1e, [2]=0xff, [3]=0x01, [4]=0x7c, [5]=0x02` (all remaining bytes `0x00`).
 
-**Developer-only ops** (compiled out on production builds; refused locally by `zfc` with `error: "not_advertised"`, `exit: 1` or by the device with `SAP1_UNSUPPORTED`, `code: 2`): `mem-read`/`mem-write` (`0x20..0x21`), `sector-dump` (`0x27`), `shutdown`/`poweroff` (`0x28`), `nor-*` (`0x30..0x3e`), `nf-*`/`nand-*` (`0x40..0x56`), and `inp-*`/`noc-replay` (`0x60..0x63`).
+**Developer-only ops** (compiled out on production builds; refused locally by `sapp` with `error: "not_advertised"`, `exit: 1` or by the device with `SAP1_UNSUPPORTED`, `code: 2`): `mem-read`/`mem-write` (`0x20..0x21`), `sector-dump` (`0x27`), `shutdown`/`poweroff` (`0x28`), `nor-*` (`0x30..0x3e`), `nf-*`/`nand-*` (`0x40..0x56`), and `inp-*`/`noc-replay` (`0x60..0x63`).
 
 | Verb | Opcode | Invocation | Mutating | Machine-Parseable Outputs |
 |---|---|---|:-:|---|
-| `hello` | `0x01` | `zfc hello` | No | `data.{version, dev, text, mutation_policy, max_rx, max_tx, generation, model, build, ops}` |
-| `ver` | `0x02` / `0x10` | `zfc ver [--ep0]` or `zfc ver <u32>` | No | Bare: view 4 fields in `data.*` (`git_short`, `inputs_short`, `build_utc`, `dirty`, `model`, `dev_extract`). With `<u32>`: banner in `text` ending with `nonce=XXXXXXXX`. |
-| `info` | `0x11` | `zfc info` | No | `text`: `model=... fw_stock=... card=... nf_state=... plugin_check=1 mutation=...` (prefer `status 2` for JSON fields). |
-| `list` | `0x12` | `zfc list` | No | `text`: lines `FILE name="<name>" bytes=<dec> kind=<zplugin\|spt\|image\|data\|unknown>`, ending `DONE LIST`. |
-| `upload` | `0x13` | `zfc upload [<name>] --in PATH` | Yes (card) | `data.sha256` (64 hex), `data.name` (canonical card basename), `stream.{bytes, crc32}`. |
-| `check` | `0x14` | `zfc check <name>` or `zfc check [<name>] --upload --in PATH` | No | `text`: `PLUGIN metadata=ok ...`, `PLUGIN unit=0x... current_crc32=... expected_unit_sha256=...`, `PLUGIN declared_region_sha256=...`, `DONE PLUGIN CHECK`. Optional `staging`. |
-| `install` | `0x15` | `zfc install <name>` or `zfc install [<name>] --upload --in PATH` | **Yes** | `text`: `PLUGIN metadata=ok ...`, `PLUGIN plan=apply`, `PLUGIN verify_unit region=... unit=... status=ok`, `DONE PLUGIN active`. Optional `staging`. |
-| `revert` | `0x16` | `zfc revert` (`revert ls [--ep0]` = `status 1`; `revert status [--ep0]` = `status 0`) | **Yes** | `text`: `PLUGIN metadata=ok ...`, `[PLUGIN torn_unit ... scratch=ok]`, `PLUGIN plan=revert`, `[PLUGIN scratch_restore ... status=ok]`, `PLUGIN verify_unit ... status=ok`, `DONE PLUGIN REVERT stock`. |
-| `history` | `0x18` | `zfc history` | No | `text`: `HISTORY state=<empty\|present\|degraded\|legacy\|orphaned\|unavailable> ... revertable=<yes\|no>` + `MEMBER index=... region=... units=... stock_sha256=... result_sha256=... revertable=<yes\|no>`. |
-| `flash` | `0x17` | `zfc flash verify <pkg>`, `zfc flash --check <eg\|li\|both> ...`, `zfc flash <eg\|li\|both> ...` | `eg`/`li`/`both` only | `verify`: `PLAN <ROLE> <name> file_offset=... bytes=... crc16=...` + `DONE FLASH VERIFY ...`. `--check`: `check <name> valid\|invalid ...`. `eg`/`li`/`both`: `FLASH FILE ...` + `DONE FLASH FILE unit=... verified=... failures=...`. Optional `staging` via `--upload` on single-file modes. |
-| `card-list` | `0x22` | `zfc card-list` (alias `ls`) | No | `text`: raw root directory entries `d <bytes> <name>` and `- <bytes> <name>` (includes directories; no 32 B content sniffing). |
-| `card-read` | `0x23` | `zfc card-read <name>` (alias `cat`) | No | `text`: raw file bytes as `TEXT` + trailing CRLF (plus `data.text_hex` if non-UTF-8; 1 MiB host cap). Use `pull` for binary files. |
-| `pull` | `0x24` | `zfc pull <name> --out PATH [--force]` (aliases `card-pull`, `get`) | No | `output` (published path), `stream.{dir:"pull", format:1, announced, bytes, crc32, end:"full", device}`. Up to 128 MiB; host verifies byte count + CRC-32 before renaming `PATH.part -> PATH`. |
-| `push` | `0x25` | `zfc push [<name>] --in PATH` (aliases `card-push`, `recv`) | Yes (card) | `stream.{dir:"push", format:1, announced, bytes, crc32, device}`. Up to 128 MiB (incl. 0-byte files); overwrites existing card file; inline stream CRC-32 verified in FIN. |
-| `card-hash` | `0x26` | `zfc card-hash <name>` (alias `crc`) | No | `data.byte_count` (`uint32`), `data.crc32` (8-hex lowercase). On-device CRC-32 up to 128 MiB (~14 MB/s, zero USB body transfer). |
-| `activate` | `0x29` | `zfc activate <name.bin>` (alias `card-activate`) | Yes (card) | `text`: `ACTIVATE parked=<old> -> <PARK*.BIN>` rows + `ACTIVE SAPPLED.BIN parked=<parked\|none>`. Promotes `.bin` to `SAPPLED.BIN` for next boot via FatFs renames only. |
-| `status` | `0x02` | `zfc status [<0..4>] [--ep0]` | No | Decoded view fields in `data.*` + `data.view` + `data.hex` (+ `data.source: "ep0"` on EP0). |
-| `cancel` | `0x03` | `zfc cancel <job_serial>` | Yes (control) | `result: "OK"`, `code: 0`, `phase`, `job` (or `STALE`, `code: 8`, `exit: 1`). Does **not** accept `--ep0`. |
-| `batch` | — | `zfc batch <cmd1> --next <cmd2> [--next ...]` | Per cmd | One NDJSON `result` per command on `stdout`. |
+| `hello` | `0x01` | `sapp hello` | No | `data.{version, dev, text, mutation_policy, max_rx, max_tx, generation, model, build, ops}` |
+| `ver` | `0x02` / `0x10` | `sapp ver [--ep0]` or `sapp ver <u32>` | No | Bare: view 4 fields in `data.*` (`git_short`, `inputs_short`, `build_utc`, `dirty`, `model`, `dev_extract`). With `<u32>`: banner in `text` ending with `nonce=XXXXXXXX`. |
+| `info` | `0x11` | `sapp info` | No | `text`: `model=... fw_stock=... card=... nf_state=... plugin_check=1 mutation=...` (prefer `status 2` for JSON fields). |
+| `list` | `0x12` | `sapp list` | No | `text`: lines `FILE name="<name>" bytes=<dec> kind=<zplugin\|spt\|image\|data\|unknown>`, ending `DONE LIST`. |
+| `upload` | `0x13` | `sapp upload [<name>] --in PATH` | Yes (card) | `data.sha256` (64 hex), `data.name` (canonical card basename), `stream.{bytes, crc32}`. |
+| `check` | `0x14` | `sapp check <name>` or `sapp check [<name>] --upload --in PATH` | No | `text`: `PLUGIN metadata=ok ...`, `PLUGIN unit=0x... current_crc32=... expected_unit_sha256=...`, `PLUGIN declared_region_sha256=...`, `DONE PLUGIN CHECK`. Optional `staging`. |
+| `install` | `0x15` | `sapp install <name>` or `sapp install [<name>] --upload --in PATH` | **Yes** | `text`: `PLUGIN metadata=ok ...`, `PLUGIN plan=apply`, `PLUGIN verify_unit region=... unit=... status=ok`, `DONE PLUGIN active`. Optional `staging`. |
+| `revert` | `0x16` | `sapp revert` (`revert ls [--ep0]` = `status 1`; `revert status [--ep0]` = `status 0`) | **Yes** | `text`: `PLUGIN metadata=ok ...`, `[PLUGIN torn_unit ... scratch=ok]`, `PLUGIN plan=revert`, `[PLUGIN scratch_restore ... status=ok]`, `PLUGIN verify_unit ... status=ok`, `DONE PLUGIN REVERT stock`. |
+| `history` | `0x18` | `sapp history` | No | `text`: `HISTORY state=<empty\|present\|degraded\|legacy\|orphaned\|unavailable> ... revertable=<yes\|no>` + `MEMBER index=... region=... units=... stock_sha256=... result_sha256=... revertable=<yes\|no>`. |
+| `flash` | `0x17` | `sapp flash verify <pkg>`, `sapp flash --check <eg\|li\|both> ...`, `sapp flash [--force] <eg\|li\|both> ...` | `eg`/`li`/`both` only | `verify`: `PLAN <ROLE> <name> ...` + `DONE FLASH VERIFY ...`. `--check` (subops 7/8/9, read-only): `check <name> valid\|invalid ...`. Default `eg`/`li`/`both` (subops 4/5/6): built-in single-pass `--check` verify + write + post-success revert-history purge + stage-labeled `stderr` progress (`verifying input`, `flashing progress: N%`, `flash done`, `purging revert history`, `purge done`). `--force eg`/`li`/`both` (subops 10/11/12): raw write without verify or history purge (`flashing progress: N%` + `flash done` only). Optional `staging` via `--upload` on single-file modes. |
+| `card-list` | `0x22` | `sapp card-list` (alias `ls`) | No | `text`: raw root directory entries `d <bytes> <name>` and `- <bytes> <name>` (includes directories; no 32 B content sniffing). |
+| `card-read` | `0x23` | `sapp card-read <name>` (alias `cat`) | No | `text`: raw file bytes as `TEXT` + trailing CRLF (plus `data.text_hex` if non-UTF-8; 1 MiB host cap). Use `pull` for binary files. |
+| `pull` | `0x24` | `sapp pull <name> --out PATH [--force]` (aliases `card-pull`, `get`) | No | `output` (published path), `stream.{dir:"pull", format:1, announced, bytes, crc32, end:"full", device}`. Up to 128 MiB; host verifies byte count + CRC-32 before renaming `PATH.part -> PATH`. |
+| `push` | `0x25` | `sapp push [<name>] --in PATH` (aliases `card-push`, `recv`) | Yes (card) | `stream.{dir:"push", format:1, announced, bytes, crc32, device}`. Up to 128 MiB (incl. 0-byte files); overwrites existing card file; inline stream CRC-32 verified in FIN. |
+| `card-hash` | `0x26` | `sapp card-hash <name>` (alias `crc`) | No | `data.byte_count` (`uint32`), `data.crc32` (8-hex lowercase). On-device CRC-32 up to 128 MiB (~14 MB/s, zero USB body transfer). |
+| `activate` | `0x29` | `sapp activate <name.bin>` (alias `card-activate`) | Yes (card) | `text`: `ACTIVATE parked=<old> -> <PARK*.BIN>` rows + `ACTIVE SAPPLED.BIN parked=<parked\|none>`. Promotes `.bin` to `SAPPLED.BIN` for next boot via FatFs renames only. |
+| `status` | `0x02` | `sapp status [<0..4>] [--ep0]` | No | Decoded view fields in `data.*` + `data.view` + `data.hex` (+ `data.source: "ep0"` on EP0). |
+| `cancel` | `0x03` | `sapp cancel <job_serial>` | Yes (control) | `result: "OK"`, `code: 0`, `phase`, `job` (or `STALE`, `code: 8`, `exit: 1`). Does **not** accept `--ep0`. |
+| `batch` | — | `sapp batch <cmd1> --next <cmd2> [--next ...]` | Per cmd | One NDJSON `result` per command on `stdout`. |
 
 ---
 
-## 4. Whiteboard Status Views (`zfc status <view> [--ep0]`)
+## 4. Whiteboard Status Views (`sapp status <view> [--ep0]`)
 
 All five views are read identically over CDC (`STATUS 0x02`) and EP0 (`--ep0`). Every view includes `data.view` and raw `data.hex`.
 
 ### 4.1 View 0 — Summary (48 bytes, Primary Polling View)
 
-Key `data.*` fields returned by `zfc status 0`:
+Key `data.*` fields returned by `sapp status 0`:
 
 | Field | Type / Values | Polling Usage |
 |---|---|---|
 | `link` / `link_name` | `0..5`: `text`, `await_hello`, `bound_control`, `body_rx`, `body_tx`, `epoch_fault` | Transport state. |
 | `operation` | Hex string (`"0x00"`, `"0x15"`, `"0x16"`, `"0x17"`, ...) | Active or most recent SAP1 opcode. |
 | `activity` / `activity_name` | `0=idle`, `1=discovery`, `2=mount`, `3=plan_check`, `4=await_consent`, `5=recheck`, `6=archive_root_io`, `7=target_io`, `8=verify`, `9=transfer`, `10=cleanup`, `11=stopping` | **`activity != 0` means a job is currently running.** |
-| `job_serial` | `uint32` (monotonic nonzero per boot) | Target serial for `zfc cancel <job_serial>`. |
+| `job_serial` | `uint32` (monotonic nonzero per boot) | Target serial for `sapp cancel <job_serial>`. |
 | `detached` | `bool` | `true` when an active job's originating CDC epoch has disconnected. |
 | `cancel_requested` | `bool` | `true` once `CANCEL` is latched while worker drains to a safe boundary. |
 | `archive` / `archive_name` | `0=unknown`, `1=empty`, `2=present`, `3=degraded`, `4=legacy`, `5=orphan` | Quick check for occupied/degraded/empty `SAPHIST2` archive. |
@@ -203,7 +194,7 @@ Key `data.*` fields returned by `zfc status 0`:
 
 ### 4.2 View 1 — Cached Transaction / History Record (416 bytes)
 
-`zfc status 1` (and `zfc revert ls`) decodes the 416-byte `struct patch_whiteboard` into positional arrays matching `payload/client_whiteboard.c` verbatim:
+`sapp status 1` (and `sapp revert ls`) decodes the 416-byte `struct patch_whiteboard` into positional arrays matching `payload/client_whiteboard.c` verbatim:
 
 - **`data.u64`** (3 elements):
   - `u64[0]`: `root_generation` (monotonically incremented per dual-copy root publication)
@@ -220,9 +211,9 @@ Key `data.*` fields returned by `zfc status 0`:
   - `u32[7]`: `last_verified.unit` (`4294967295` / `0xFFFFFFFF` if none)
   - `u32[8]`: `in_flight.region` (`0` if none)
   - `u32[9]`: `in_flight.unit` (**`!= 4294967295` (`0xFFFFFFFF`) proves an armed `in_flight` unit — key crash-recovery indicator**)
-  - `u32[10]`: `model` (compat numeric ID: `1=M1`)
+  - `u32[10]`: `model` (compat numeric ID: `1=ZR`, `2=Z8`, `3=Z6III`)
   - `u32[11]`: `firmware` (e.g. `0x0001000a`)
-  - `u32[12]`: `file_version` (`5` for standalone v5, `4` for v4 bundle)
+  - `u32[12]`: `file_version` (`6` for standalone v6, `7` for v7 bundle)
   - `u32[13]`: `root_version` (`4` for `SAPHIST2` schema 4)
 - **`data.u8`** (8 elements):
   - `u8[0]`: `operation` (SAP1 opcode)
@@ -236,7 +227,7 @@ Key `data.*` fields returned by `zfc status 0`:
 - **`data.transaction`**: 32-char hex (16-byte transaction ID)
 - **`data.forward_sha256`**: 64-char hex (SHA-256 of the installed `.zplugin` file)
 - **`data.regions`**: `[[region_u32, units_u32], ...]` (3 entries; active entries are `0 .. u8[5]-1`)
-- **`data.name`**: Installed patch card basename (e.g. `"m1-example.zplugin"`)
+- **`data.name`**: Installed patch card basename (e.g. `"zr-fenestra-c110.zplugin"`)
 
 ### 4.3 View 2 — Boot Info (200 bytes)
 
@@ -249,9 +240,9 @@ Populated during `flash both`, `install`, `revert`, and `check`, and also embedd
 - Top-level: `kind_name` (`file_both`, `plugin_apply`, `plugin_revert`, `plugin_check`, ...), `mode_name` (`none`, `parallel`, `sequential`), `active` (`bool`), `touched` (`bool`), `cancel_requested` (`bool`).
 - Per leg (`li` = NAND/NISI, `eg` = NOR/MAIN): `state_name` (`idle`, `running`, `done`, `error`, `cancelled`), `phase_name` (`none`, `erase`, `scan`, `blank`, `program`, `compare`, `lwrite`, `lread`, `metadata`, `precheck`, `write`, `verify`), `units_done`, `units_total`, `unit`, `step_done`, `step_total`, `attempt`, `failures`, `result`, `media_error`, `touched`.
 
-### 4.5 View 4 — Build Identity (112 bytes, Returned by Bare `zfc ver`)
+### 4.5 View 4 — Build Identity (112 bytes, Returned by Bare `sapp ver`)
 
-`schema` (`1`), `model` (`"M1"`), `profile_name` (`"N"`, `"C2"`, `"shell"`, `"other"`), `git_hash` (40 hex), `git_short`, `inputs_hash` (64 hex), `inputs_short`, `build_utc` (RFC3339 ISO string), `build_utc_epoch` (`uint64`), `dirty` (`bool`), `dev_extract` (`bool`), `text_shell` (`bool`), `wcid` (`bool`).
+`schema` (`1`), `model` (`"ZR"`, `"Z8"`, `"Z6III"`, or publish alias `"M1"`, `"M2"`, `"M3"`), `profile_name` (`"N"`, `"C2"`, `"shell"`, `"other"`), `git_hash` (40 hex), `git_short`, `inputs_hash` (64 hex), `inputs_short`, `build_utc` (RFC3339 ISO string), `build_utc_epoch` (`uint64`), `dirty` (`bool`), `dev_extract` (`bool`), `text_shell` (`bool`), `wcid` (`bool`).
 
 ---
 
@@ -261,40 +252,40 @@ Populated during `flash both`, `install`, `revert`, and `check`, and also embedd
 
 1. **Connect & refresh state (one connection via `batch`):**
    ```sh
-   zfc --keep-going batch ver --next info --next history --next list
+   sapp --keep-going batch ver --next info --next history --next list
    ```
    Read `ver.data` (model/build), `history.text` (empty vs active vs interrupted), and `list.text` (existing `.zplugin`/`.spt` files on card).
 2. **Stage a local `.zplugin` (either separate `upload` or compound `--upload`):**
    ```sh
-   zfc upload --in /path/to/m1-example.zplugin
+   sapp upload --in /path/to/zr-fenestra-c110.zplugin
    ```
    Or combine stage + check in one session:
    ```sh
-   zfc check --upload --in /path/to/m1-example.zplugin
+   sapp check --upload --in /path/to/zr-fenestra-c110.zplugin
    ```
    Save `result.data.name` (or `result.staging.data.name`) as the canonical card basename for subsequent calls.
 3. **Pre-flight check (read-only):**
    ```sh
-   zfc check m1-example.zplugin
+   sapp check zr-fenestra-c110.zplugin
    ```
    Expect `exit == 0`, `result == "OK"`, and `DONE PLUGIN CHECK` in `text`.
 4. **Install (mutating; no consent prompt):**
    ```sh
-   zfc install m1-example.zplugin
+   sapp install zr-fenestra-c110.zplugin
    ```
    Stream `stderr` `progress` objects to drive the progress bar through `plan_check` -> `archive_root_io` -> `target_io` -> `verify`. Expect `exit == 0`, `DONE PLUGIN active`.
 5. **Confirm installed state:**
    ```sh
-   zfc batch status 0 --next history
+   sapp batch status 0 --next history
    ```
    Expect `archive_name == "present"`, `durable_phase_name == "ACTIVE"`, `revertable=yes`.
 6. **Revert to stock (no card file needed):**
    ```sh
-   zfc revert
+   sapp revert
    ```
    Stream `stderr` `progress` through `plan_check` -> `archive_root_io` -> `target_io` -> `verify` -> `cleanup`. Expect `exit == 0`, `DONE PLUGIN REVERT stock`, and subsequent `history` showing `HISTORY state=empty`.
 
-### 5.2 Measured Timings (M1, 33-Unit M1 v6 Plugin, 1.39 MB / 33,499 Records)
+### 5.2 Measured Timings (Nikon ZR, 33-Unit Fenestra v6 Plugin, 1.39 MB / 33,499 Records)
 
 | Operation | Typical Duration | Notes |
 |---|---:|---|
@@ -314,7 +305,7 @@ Populated during `flash both`, `install`, `revert`, and `check`, and also embedd
 Keep these three modes strictly distinct in the UI:
 
 1. **Decoded update package verification (`flash verify <pkg>`):**
-   - Input MUST be a **decoded Vendor update package** on the CFexpress card using its exact card-root filename (e.g. `PKG_EG.BIN`, `TESTPKG`).
+   - Input MUST be a **decoded Nikon update package** on the CFexpress card using its exact card-root filename (e.g. `PKG_EG.BIN`, `TESTPKG`).
    - Emits `PLAN <ROLE> <name> file_offset=<dec> bytes=<dec> crc16=<hex4>` rows (`VR`, `TOUCH`, `LI`, `EX`, `EG`) and `DONE FLASH VERIFY members=<n> aggregate_crc16=<hex4> ...`.
    - Passing a raw component image (`EG1100.BIN`) fails with `result: "ENGINE_ERROR"`, `code: 4`, `phase: 8`, `detail: 2`, `text: "ERR flash_verify directory\r\n"`.
 2. **Raw / member component validation (`flash --check <eg|li|both>`):**
@@ -324,8 +315,8 @@ Keep these three modes strictly distinct in the UI:
      or `check <name> invalid <reason>` (`open`, `empty`, `oversize`, `encrypted package`, `li in eg slot`, `bad header`, `size`, `trailer`, `io`).
    - For `--check both`, both files are checked and printed even if the first fails (overall `result: "ENGINE_ERROR"` if either is invalid).
 3. **Full component flashing (`flash eg <f>`, `flash li <f>`, `flash both <eg> <li>`):**
-   - **Staging on production builds:** Because `push` (`0x25`) is part of the production surface, single-file `flash verify --upload --in PATH`, `flash eg --upload --in PATH`, and `flash li --upload --in PATH` stage and verify automatically over USB in one session (`result.staging` holds the push receipt). For `flash both <eg> <li>`, stage both component files with `zfc push` (or `zfc batch push --in EG1100.BIN --next push --in LI1100.BIN --next flash --check both EG1100.BIN LI1100.BIN`) before running `flash both`.
-   - **Duration & progress:** Full M1 `flash both` (~88 MB EG + ~27 MB LI) runs **~290 s live** (silicon-bound NOR + NAND program). Drive two parallel progress bars from stderr `progress` records using `li.units_done / li.units_total` and `eg.units_done / eg.units_total` (plus `li.phase`, `eg.phase`, `mode`: `"parallel"` vs `"sequential"`).
+   - **Staging on production builds:** Because `push` (`0x25`) is part of the production surface, single-file `flash verify --upload --in PATH`, `flash eg --upload --in PATH`, and `flash li --upload --in PATH` stage and verify automatically over USB in one session (`result.staging` holds the push receipt). For `flash both <eg> <li>`, stage both component files with `sapp push` (or `sapp batch push --in EG1100.BIN --next push --in LI1100.BIN --next flash --check both EG1100.BIN LI1100.BIN`) before running `flash both`.
+   - **Duration & progress:** Full ZR `flash both` (~88 MB EG + ~27 MB LI) runs **~290 s live** (silicon-bound NOR + NAND program). Drive two parallel progress bars from stderr `progress` records using `li.units_done / li.units_total` and `eg.units_done / eg.units_total` (plus `li.phase`, `eg.phase`, `mode`: `"parallel"` vs `"sequential"`).
    - Once source scanning completes (`FLASH FILE ...` emitted), the flash job is committed and survives USB disconnect.
 
 ### 6.1 Field Payload Update Workflow (`push` → `card-hash` → `activate`)
@@ -334,53 +325,53 @@ Production builds support self-updating `SAPPLED.BIN` on the CFexpress card with
 
 1. **Stage the new payload binary under a temporary `.bin` name** (up to 128 MiB; ~0.2 s for a ~300 KiB payload):
    ```sh
-   zfc push SAPPLED-NEW.BIN --in ./SAPPLED-ZFLASHCORE-M1.BIN
+   sapp push SAPPLED-NEW.BIN --in ./SAPPLED-ZR-MILESTONE-N-FRAMED.BIN
    ```
    `push` verifies the inline stream CRC-32 against FIN (`stream.crc32 == stream.device.crc32`).
 2. **(Optional) Re-verify on-card bytes independently:**
    ```sh
-   zfc card-hash SAPPLED-NEW.BIN
+   sapp card-hash SAPPLED-NEW.BIN
    ```
    Confirm `data.byte_count` and `data.crc32` match the local file.
 3. **Atomically swap to `SAPPLED.BIN` for the next service-chord boot:**
    ```sh
-   zfc activate SAPPLED-NEW.BIN
+   sapp activate SAPPLED-NEW.BIN
    ```
    The device parks the previous `SAPPLED.BIN` (and any other stray `SAPPLED*.BIN`) in the first free `PARK.BIN` / `PARK1.BIN` / `PARK2.BIN` / ... slot and renames `SAPPLED-NEW.BIN` to `SAPPLED.BIN`, emitting `ACTIVE SAPPLED.BIN parked=<slot|none>`.
-4. **If USB disconnects mid-`activate` (`exit: 3`, `in_doubt: true`):** Inspect the root with `zfc card-list` (or `zfc list`) before retrying or rolling back (`zfc activate PARK.BIN`).
-5. Prompt the user to power-cycle and service-chord boot into the updated `SAPPLED.BIN`, then confirm the new `git_short` / `inputs_short` with `zfc ver`.
+4. **If USB disconnects mid-`activate` (`exit: 3`, `in_doubt: true`):** Inspect the root with `sapp card-list` (or `sapp list`) before retrying or rolling back (`sapp activate PARK.BIN`).
+5. Prompt the user to power-cycle and service-chord boot into the updated `SAPPLED.BIN`, then confirm the new `git_short` / `inputs_short` with `sapp ver`.
 
 ---
 
 ## 7. Implementing a Clean GUI Cancel Button
 
-Two distinct cancellation mechanisms exist depending on whether the GUI still owns the running `zfc` process:
+Two distinct cancellation mechanisms exist depending on whether the GUI still owns the running `sapp` process:
 
 ### Case A — Cancelling a Live Subprocess Owned by the GUI
 
-1. Send `SIGINT` (POSIX) or `SIGTERM` to the running `zfc` child process.
-2. `zfc` logs `{"t":"note","msg":"interrupt: cancelling at the next control boundary..."}` on stderr, learns `job_serial` if not yet cached, and sends an in-session sideband `CANCEL` frame on the foreground request ID.
-3. Wait up to `--recover-timeout` (default `10 s`) for `zfc` to emit its final `result` JSON (`exit: 130`, `data.cancelled: true` if the device returned `CANCELLED` FIN).
+1. Send `SIGINT` (POSIX) or `SIGTERM` to the running `sapp` child process.
+2. `sapp` logs `{"t":"note","msg":"interrupt: cancelling at the next control boundary..."}` on stderr, learns `job_serial` if not yet cached, and sends an in-session sideband `CANCEL` frame on the foreground request ID.
+3. Wait up to `--recover-timeout` (default `10 s`) for `sapp` to emit its final `result` JSON (`exit: 130`, `data.cancelled: true` if the device returned `CANCELLED` FIN).
 4. If the child does not exit (or on Windows where sending `SIGINT` to a non-console child is unavailable), terminate the child process and fall through to **Case B**.
 
 ### Case B — Cancelling a Detached Job (After Process Kill / Disconnect / GUI Restart)
 
-When an owning `zfc` process dies mid-job, the OS immediately releases the host serial lock while any already-committed job (`install`, `revert`, `flash eg|li|both`) continues running on the device with `detached: true`:
+When an owning `sapp` process dies mid-job, the OS immediately releases the host serial lock while any already-committed job (`install`, `revert`, `flash eg|li|both`) continues running on the camera with `detached: true`:
 
-1. Poll `zfc status 0` (or `zfc status 0 --ep0` while any process might hold the tty):
+1. Poll `sapp status 0` (or `sapp status 0 --ep0` while any process might hold the tty):
    ```json
    { "activity": 7, "activity_name": "target_io", "detached": true, "job_serial": 25 }
    ```
 2. If `activity != 0` and `job_serial != 0`, invoke:
    ```sh
-   zfc cancel 25
+   sapp cancel 25
    ```
-   - **Never pass `--ep0` to `cancel`:** EP0 is observe-only; `zfc cancel 25 --ep0` fails locally with `exit: 2`, `sent: false`.
-   - **Lock rule:** `zfc cancel` requires the serial lock. If another local `zfc` process still owns the tty, `cancel` waits `--connect-timeout` and exits `4` (`error: "busy"`).
+   - **Never pass `--ep0` to `cancel`:** EP0 is observe-only; `sapp cancel 25 --ep0` fails locally with `exit: 2`, `sent: false`.
+   - **Lock rule:** `sapp cancel` requires the serial lock. If another local `sapp` process still owns the tty, `cancel` waits `--connect-timeout` and exits `4` (`error: "busy"`).
 3. Handle both valid outcomes:
-   - `result == "OK"` (`exit: 0`): cancel latch is set. Poll `zfc status 0 --ep0` until `activity_name == "idle"` (up to ~0.4 s for an active NOR erase+program to retire safely).
-   - `result == "STALE"` (`code: 8`, `exit: 1`): the job already finished before `CANCEL` arrived. Re-query `zfc status 0` and `zfc history` to display the final state.
-4. **Post-cancel cleanup for `install`:** A mid-write cancelled `install` stops cleanly on a unit boundary with `history` showing `phase=PREPARED`, `revertable=yes`. Prompt the user to run `zfc revert` to restore stock cleanly (cancelling does not auto-revert).
+   - `result == "OK"` (`exit: 0`): cancel latch is set. Poll `sapp status 0 --ep0` until `activity_name == "idle"` (up to ~0.4 s for an active NOR erase+program to retire safely).
+   - `result == "STALE"` (`code: 8`, `exit: 1`): the job already finished before `CANCEL` arrived. Re-query `sapp status 0` and `sapp history` to display the final state.
+4. **Post-cancel cleanup for `install`:** A mid-write cancelled `install` stops cleanly on a unit boundary with `history` showing `phase=PREPARED`, `revertable=yes`. Prompt the user to run `sapp revert` to restore stock cleanly (cancelling does not auto-revert).
 
 ---
 
@@ -388,7 +379,7 @@ When an owning `zfc` process dies mid-job, the OS immediately releases the host 
 
 | Failure Class | Exit | Output Stream | `sent` | `in_doubt` / `retry_safe` | GUI Action |
 |---|---:|---|:-:|---|---|
-| **Host usage / local file / permission** (missing arg, `--upload` without `--in`, bad `--ep0` on `cancel`, missing local file, udev permission) | `2` | **stderr only** (`t:"error"`, **no stdout**) | `false` | `false` / `true` | Bug or invalid user input; fix invocation or file path. Never touched device. |
+| **Host usage / local file / permission** (missing arg, `--upload` without `--in`, bad `--ep0` on `cancel`, missing local file, udev permission) | `2` | **stderr only** (`t:"error"`, **no stdout**) | `false` | `false` / `true` | Bug or invalid user input; fix invocation or file path. Never touched camera. |
 | **Connect / lock busy / no HELLO** | `4` (or `3` `no_device`) | **stderr only** (`t:"error"`, `stage:"connect"`) | `false` | `false` / `true` | Show disconnected/busy status; safe to retry or poll `status --ep0`. |
 | **Operation not advertised** (dev-only op on production build, e.g. `nor-id`, `nand-lstat`, `shutdown`) | `1` | stdout (`result:"NOT_SENT"`, `error:"not_advertised"`) | `false` | `false` / `true` | Disable unsupported feature based on `hello.data.ops`. |
 | **Device `BAD_ARGS` (`code=1`)** (e.g. non-`.zplugin`/`.spt` name, bad subop) | `1` | stdout (`code:1`) | `true` | `false` / `null` | Surface validation message; check filename/arguments. |
@@ -416,7 +407,7 @@ When an owning `zfc` process dies mid-job, the OS immediately releases the host 
 
 ## 9. Crash-Recovery Awareness (Power Cut Mid-Write)
 
-If device power is lost during `install` or `revert` `target_io`, the device's boot image loader (NOR units 0–10, `< 0x160000`) is untouched, so the user boots back into `SAPPLED.BIN` via the service chord. At boot, `nand_ftl_boot_mount()` + `patch_job_discover()` automatically mount private NAND and populate whiteboard views 0 and 1.
+If camera power is lost during `install` or `revert` `target_io`, the camera's bootloader (NOR units 0–10, `< 0x160000`) is untouched, so the user boots back into `SAPPLED.BIN` via the service chord. At boot, `nand_ftl_boot_mount()` + `patch_job_discover()` automatically mount private NAND and populate whiteboard views 0 and 1.
 
 ### 9.1 Detecting an Interrupted Transaction on Connect
 
@@ -432,14 +423,14 @@ Check `status 0`, `status 1`, and `history`:
 ### 9.2 Required GUI Behavior During Recovery
 
 1. **Disable "Install"** (the device will refuse with `ENGINE_ERROR`, `detail=10`, `ERR PLUGIN history state` without touching flash).
-2. **Display a clear warning:** *"An interrupted patch was detected (`phase=PREPARED`, `done=N/M`). Do NOT boot normal device firmware until recovery completes."*
-3. **Present a "Recover to Stock" action** that runs `zfc revert`.
+2. **Display a clear warning:** *"An interrupted patch was detected (`phase=PREPARED`, `done=N/M`). Do NOT boot normal camera firmware until recovery completes."*
+3. **Present a "Recover to Stock" action** that runs `sapp revert`.
 4. **Parse and surface observable `SCRATCH` proof lines from `revert`'s `result.text`:**
    - `PLUGIN torn_unit region=XXXXXXXX unit=XXXXXXXX ordinal=XXXXXXXX scratch=ok` — confirms a genuinely torn NOR unit was detected and its `SCRATCH` backup verified SHA-256 intact.
    - `PLUGIN scratch_restore region=XXXXXXXX unit=XXXXXXXX ordinal=XXXXXXXX status=ok` — confirms the torn unit was erased and restored from `SCRATCH`.
    - `PLUGIN verify_unit region=XXXXXXXX unit=XXXXXXXX status=ok` — confirms post-restore SHA-256 readback equals stock for every unit.
    - `DONE PLUGIN REVERT stock` — confirms bit-exact stock restoration and empty archive (`state=empty`).
-   *(If power dropped on a clean unit boundary rather than mid-NOR-erase, `PLUGIN torn_unit` / `PLUGIN scratch_restore` will not appear; `zfc revert` still skips already-stock units, reverts patched units, and finishes with `DONE PLUGIN REVERT stock`.)*
+   *(If power dropped on a clean unit boundary rather than mid-NOR-erase, `PLUGIN torn_unit` / `PLUGIN scratch_restore` will not appear; `sapp revert` still skips already-stock units, reverts patched units, and finishes with `DONE PLUGIN REVERT stock`.)*
 
 ---
 
@@ -448,7 +439,7 @@ Check `status 0`, `status 1`, and `history`:
 Use `batch` to fetch multiple read-only views in one lock acquisition and one `HELLO` handshake:
 
 ```sh
-zfc --keep-going batch ver --next info --next history --next list
+sapp --keep-going batch ver --next info --next history --next list
 ```
 
 This returns 4 NDJSON lines on `stdout` in order (`id: 1, 2, 3, 4`). Using `--keep-going` ensures that if the CFexpress card is absent (`list` returns `UNAVAILABLE`, `exit: 1`), the GUI still receives `ver`, `info`, and `history` in the same round trip.
@@ -456,8 +447,8 @@ This returns 4 NDJSON lines on `stdout` in order (`id: 1, 2, 3, 4`). Using `--ke
 > **Separator rule (greedy-operand trap):** Always place `--next` (or `+`) immediately after each command's operands. Omitting it causes commands with optional operands (like `ver`) to swallow the next verb name:
 > ```sh
 > # WRONG — "info" is parsed as ver's optional u32:echo_nonce -> exit=2 usage error
-> zfc batch ver info --next history
+> sapp batch ver info --next history
 >
 > # CORRECT
-> zfc batch ver --next info --next history
+> sapp batch ver --next info --next history
 > ```

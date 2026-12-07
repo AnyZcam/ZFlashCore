@@ -70,6 +70,8 @@ enum sap1_op {
 /* Legacy reboot trials accept an empty operand. The tagged poweroff form
  * is distinct in both directions and the CLI supplies the selector. */
 #define SAP1_POWER_OFF 1u
+/* HISTORY with no operands reports the journal; subop 1 discards it. */
+#define SAP1_HISTORY_PURGE 1u
 #define SAP1_OP_BITMAP_BYTES 32u /* HELLO: bit (op % 8) of byte (op / 8) */
 /* FLASH with no operands retains its previous unavailable disposition.
  * VERIFY is followed by the UTF-8 root filename, without a terminator. */
@@ -82,9 +84,13 @@ enum sap1_op {
 #define SAP1_FLASH_CHECK_EG 7u
 #define SAP1_FLASH_CHECK_LI 8u
 #define SAP1_FLASH_CHECK_BOTH 9u
-/* Per-invocation dev-write consent override flag (appended flags byte on 0x37..0x3b,
+#define SAP1_FLASH_FORCE_EG 10u
+#define SAP1_FLASH_FORCE_LI 11u
+#define SAP1_FLASH_FORCE_BOTH 12u
+#define SAP1_FLASH_FLAG_FORCE 0x08u /* View 3 byte 3 bit 3: flash --force */
+/* Per-invocation dev-write consent bypass flag (appended flags byte on 0x37..0x3b,
  * 0x4e, 0x4f, 0x53; NUL + flags byte after variable-length name on 0x52).
- * Never persisted device-side; never skips NOR danger/poisoned gating. */
+ * Never persisted device-side; never bypasses NOR danger/poisoned gating. */
 #define SAP1_DEV_FLAG_NOCONFIRM 0x80u
 
 /* STATUS views and EP0 selector (bmRequestType 0xc0, bRequest 0x53, wValue 1). */

@@ -1,5 +1,5 @@
-#ifndef ZFLASH_CRC32_H
-#define ZFLASH_CRC32_H
+#ifndef Z6III_CRC32_H
+#define Z6III_CRC32_H
 #include <stdint.h>
 #include <stddef.h>
 /* CRC-32/ISO-HDLC: start UINT32_MAX, update, finish xor UINT32_MAX. */

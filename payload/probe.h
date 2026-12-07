@@ -1,5 +1,5 @@
-#ifndef ZFLASH_PROBE_H
-#define ZFLASH_PROBE_H
+#ifndef Z6III_PROBE_H
+#define Z6III_PROBE_H
 #include <stdint.h>
 #include <stddef.h>
 /* Layout shared with probe_trap.S. Under ZR_SMP each core gets its own

@@ -51,7 +51,7 @@ static void nand_probe_tests(void) {
         }
         probe_model_reset();probe_ready=0;run_command("mem read 0x17800808 4\n");
         assert(strstr(captured,"trap unavailable") && !probe_model_accesses());probe_ready=1;
-        run_command("ver\n");assert(strstr(captured,"ZFlashCore") && cdc_connected());
+        run_command("ver\n");assert(strstr(captured,"rev43 usb-shell nor-stream") && cdc_connected());
         shell_fixture_destroy();
     }
     puts("PASS dev NAND probe: aligned aperture and adjacent access, HS/FS scalar reads, length, alignment and fault handling");

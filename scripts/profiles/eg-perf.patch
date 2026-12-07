@@ -1,0 +1,334 @@
+--- a/client_flash_seq.c
++++ b/client_flash_seq.c
+@@ -1,5 +1,8 @@
+ #include "client_flash_seq.h"
+ #include <string.h>
++
++_Static_assert(EG_BATCH_BYTES<=FLASH_LPAGE && EG_BATCH_BYTES%FLASH_NOR_PAGE==0 &&
++               FLASH_GROUP_BYTES%EG_BATCH_BYTES==0,"EG batch must fit the existing scratch page");
+ 
+ enum flash_result flash_eg_begin(struct flash_sequence *s, uint32_t groups, const uint8_t *image, size_t bytes) {
+     *s=(struct flash_sequence){.phase=FS_ERASE,.units=groups,.image=image,.bytes=bytes,.attempt=1};
+@@ -63,15 +66,15 @@
+     }
+     return 1;
+ }
+-static void source_page(const struct flash_sequence *s,uint8_t *out) {
++static void source_bytes(const struct flash_sequence *s,uint8_t *out,unsigned bytes) {
+     uint64_t pos=(uint64_t)s->index*FLASH_GROUP_BYTES+s->offset;
+     size_t n=0;
+     if (pos<s->bytes) {
+         n=s->bytes-(size_t)pos;
+-        if (n>FLASH_NOR_PAGE) n=FLASH_NOR_PAGE;
++        if (n>bytes) n=bytes;
+         memcpy(out,s->image+(size_t)pos,n);
+     }
+-    memset(out+n,0xff,FLASH_NOR_PAGE-n);
++    memset(out+n,0xff,bytes-n);
+ }
+ enum flash_result flash_sequence_step(struct flash_sequence *s,const struct flash_media *io,uint8_t buf[FLASH_LPAGE]) {
+     if (s->result!=FS_MORE) return s->result;
+@@ -95,13 +98,13 @@
+         }
+         break;
+     case FS_PROGRAM:
+-        source_page(s,buf);
+-        rc=io->write(io->context,s->index,s->offset,buf,FLASH_NOR_PAGE);
++        source_bytes(s,buf,EG_BATCH_BYTES);
++        rc=io->write(io->context,s->index,s->offset,buf,EG_BATCH_BYTES);
+         if (rc) return failed(s,rc);
+-        if ((s->offset+=FLASH_NOR_PAGE)==FLASH_GROUP_BYTES) select_group(s,FS_COMPARE,s->index);
++        if ((s->offset+=EG_BATCH_BYTES)==FLASH_GROUP_BYTES) select_group(s,FS_COMPARE,s->index);
+         break;
+     case FS_COMPARE:
+-        source_page(s,buf+FLASH_NOR_PAGE);
++        source_bytes(s,buf+FLASH_NOR_PAGE,FLASH_NOR_PAGE);
+         rc=io->read(io->context,s->index,s->offset,buf,FLASH_NOR_PAGE);
+         if (rc || !page_equal(buf,buf+FLASH_NOR_PAGE)) return failed(s,rc);
+         if ((s->offset+=FLASH_NOR_PAGE)==FLASH_GROUP_BYTES) {
+--- a/client_flash_seq.h
++++ b/client_flash_seq.h
+@@ -5,6 +5,8 @@
+ 
+ #define FLASH_GROUP_BYTES 131072u
+ #define FLASH_NOR_PAGE 256u
++/* Generated profile value. Physical programs remain limited to FLASH_NOR_PAGE. */
++#define EG_BATCH_BYTES 256u
+ #define FLASH_LPAGE 2048u
+ enum flash_phase { FS_ERASE, FS_SCAN, FS_BLANK, FS_PROGRAM, FS_COMPARE, FS_LWRITE, FS_LREAD };
+ enum flash_result { FS_MORE, FS_DONE, FS_RANGE, FS_IO, FS_MISMATCH };
+--- a/client_flash_trial.c
++++ b/client_flash_trial.c
+@@ -1,12 +1,15 @@
+ #include "model_profile.h"
+ #if PAYLOAD_FLASH_SCRATCH_TRIAL
+ #include "client_flash_trial.h"
++#include "eg_perf.h"
+ #include "whiteboard.h"
+ #include "nor.h"
+ #include "nand_ftl.h"
+ #include "crc32.h"
+ #include "patch_job.h"
+ #include <string.h>
++
++struct eg_times eg_times;
+ 
+ /* The build fixes both ZR C1.11 trial destinations. */
+ _Static_assert(NOR_UNIT==FLASH_GROUP_BYTES && NAND_FTL_LPAGE_BYTES==FLASH_LPAGE,"ZR scratch geometry");
+@@ -16,8 +19,8 @@
+ }
+ static int nor_write_page(void *ctx,uint32_t group,uint32_t off,const uint8_t *p,uint32_t n) {
+     (void)ctx;
+-    if (group || off>NOR_UNIT-FLASH_NOR_PAGE || off%FLASH_NOR_PAGE || n!=FLASH_NOR_PAGE) return NOR_ARGUMENT;
+-    return nor_program(FLASH_SCRATCH_UNIT*NOR_UNIT+off,p,n);
++    if (group || off>NOR_UNIT-EG_BATCH_BYTES || off%EG_BATCH_BYTES || n!=EG_BATCH_BYTES) return NOR_ARGUMENT;
++    return nor_eg_program(off,p,n);
+ }
+ static int nor_read_part(void *ctx,uint32_t group,uint32_t off,uint8_t *p,uint32_t n) {
+     (void)ctx;
+@@ -101,6 +104,9 @@
+     enum flash_result r=li ? flash_li_begin(&t->seq,FLASH_SCRATCH_LPN,stage,m->bytes)
+                            : flash_eg_begin(&t->seq,1,stage,m->bytes);
+     if (r!=FS_MORE) return PATCH_TARGET;
++    if (!li) {
++        eg_times=(struct eg_times){.active=1,.generation=cdc_generation(),.start=eg_now()};
++    }
+     t->phase=FT_EXEC;
+     return PATCH_OK;
+ }
+@@ -117,7 +123,13 @@
+     patch_control_point();
+     if (whiteboard_cancelled()) return PATCH_CANCELLED;
+     if (writing) w->flash.touched=1;
++    uint32_t begin=li ? 0 : eg_now();
+     enum flash_result r=flash_sequence_step(s,li ? &li_media : &eg_media,work);
++    if (!li) {
++        enum eg_timer timer=phase==FS_ERASE ? EG_ERASE : phase==FS_PROGRAM ? EG_PROGRAM :
++                            phase==FS_COMPARE ? EG_COMPARE : EG_BLANK;
++        eg_lap(timer,&begin);
++    }
+     w->flash.failures=s->failures; w->flash.verified=s->verified;
+     w->job.done=s->verified;
+     if (r==FS_DONE) { t->phase=FT_DONE; w->job.step_done=w->job.step_total; return PATCH_OK; }
+@@ -129,7 +141,10 @@
+     if (t->phase<=FT_VERIFY_FILE) return capture(t,file,stage,work,capacity);
+     if (t->phase==FT_PREIMAGE || t->phase==FT_RECHECK) return hash_target(t,stage,work);
+     if (t->phase==FT_CONSENT) { start_hash(t,FT_RECHECK); return PATCH_OK; }
+-    if (t->phase==FT_EXEC) return execute(t,work);
++    if (t->phase==FT_EXEC) {
++        if (t->role==UPDATE_EG && capacity<EG_BATCH_BYTES) return PATCH_TARGET;
++        return execute(t,work);
++    }
+     return PATCH_STATE;
+ }
+ #endif
+--- /dev/null
++++ b/eg_perf.h
+@@ -0,0 +1,35 @@
++#ifndef SAPP_EG_PERF_H
++#define SAPP_EG_PERF_H
++#include <stdint.h>
++#include "usb/cdc.h"
++#include "client_flash_seq.h"
++
++enum eg_timer { EG_PRE, EG_SETUP, EG_FEED, EG_WAIT, EG_SERVICE, EG_CLOSE, EG_POST,
++                EG_ERASE, EG_BLANK, EG_PROGRAM, EG_COMPARE, EG_TIMERS };
++struct eg_times {
++    uint32_t ticks[EG_TIMERS], start, generation, pages, batches, samples, slow_polls;
++    unsigned active, programming;
++};
++extern struct eg_times eg_times;
++int nor_eg_program(uint32_t offset, const uint8_t *data, uint32_t len);
++
++#ifdef USB_HOST_TEST
++#include <time.h>
++static inline unsigned eg_hz(void) { return 8000; }
++static inline uint32_t eg_now(void) {
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC,&t);
++    return (uint32_t)((uint64_t)t.tv_sec*8000+t.tv_nsec/125000);
++}
++#else
++#include "perf.h"
++#include "usb/internal.h"
++static inline unsigned eg_hz(void) { return usb.speed ? 8000 : 1000; }
++static inline uint32_t eg_now(void) { return perf_clock(); }
++#endif
++static inline void eg_lap(enum eg_timer stage,uint32_t *begin) {
++    uint32_t now=eg_now();
++    eg_times.ticks[stage]+=now-*begin;
++    *begin=now;
++}
++#endif
+--- a/nor.c
++++ b/nor.c
+@@ -6,6 +6,9 @@
+  * No full init, GIC, interrupt/event, timer, or undocumented recovery writes. */
+ #include "nor.h"
+ #include "shell.h"
++#include "client_flash_trial.h"
++#include "eg_perf.h"
++#include "patch_job.h"
+ #include "crc32.h"
+ #ifndef NOR_HOST_TEST
+ #include "probe.h"
+@@ -46,6 +49,13 @@
+     uint32_t v; int r=read_reg(off,&v); return r ? r : write_reg(off,v|bits);
+ }
+ static int finish(int r, int cleanup);
++/* Nested in the stage being measured, including a long engine poll. */
++static void service_nor(void) {
++    if (!eg_times.programming) { nor_hw_pause(); return; }
++    uint32_t t=eg_now();
++    nor_hw_pause();
++    eg_lap(EG_SERVICE,&t);
++}
+ static int begin(void) {
+     transaction_owned=shell_patch_committed();
+     if (!transaction_owned) epoch=nor_hw_epoch();
+@@ -65,10 +75,12 @@
+         --*slices;
+         for (unsigned i=0;i<32;++i) {
+             uint32_t v; int r=read_reg(off,&v); if (r) return r;
++            if (off==0x70 && eg_times.programming) ++eg_times.samples;
+             if (off==0x90) nor_diag.last_command=v; else nor_diag.last_transfer=v;
+             if ((v&mask)==want) return NOR_OK;
+         }
+-        nor_hw_pause();
++        if (off==0x70 && eg_times.programming) ++eg_times.slow_polls;
++        service_nor();
+     }
+     return NOR_TIMEOUT;
+ }
+@@ -240,7 +252,7 @@
+             nor_diag.actual=bytes[i]; return NOR_VERIFY;
+         }
+         off+=n; len-=n; if (data) data+=n;
+-        nor_hw_pause(); if (!alive()) return NOR_CANCEL;
++        service_nor(); if (!alive()) return NOR_CANCEL;
+     }
+     return NOR_OK;
+ }
+@@ -258,15 +270,20 @@
+     }
+     return NOR_OK;
+ }
+-int nor_program(uint32_t off, const uint8_t *data, uint32_t len) {
+-    if (!data || !nor_span(off,len) || ((off|len)&3) || len>NOR_DATA_MAX ||
++static int program(uint32_t off,const uint8_t *data,uint32_t len,int prepared) {
++    if (!data || !nor_span(off,len) || ((off|len)&3) || len>(prepared ? EG_BATCH_BYTES : NOR_DATA_MAX) ||
+         off/NOR_UNIT!=(off+len-1)/NOR_UNIT) return NOR_ARGUMENT;
++    uint32_t t=eg_times.programming ? eg_now() : 0;
+     int r=begin(); if (r) return r;
++    if (eg_times.programming) eg_lap(EG_SETUP,&t);
+     nor_diag.phase=2;
+     /* Dev raw program authenticates the current unit for every address.
+      * Programming can only clear bits. Production's ordinary program
+      * path requires erased bytes. */
+-    r=(PAYLOAD_DEV_EXTRACT || nor_danger(off/NOR_UNIT)) ? subset(off,data,len) : compare(off,0,len);
++    /* The EG sequence has already checked this entire group and owns it
++     * through FS_COMPARE. General callers retain both local byte checks. */
++    if (!prepared) r=(PAYLOAD_DEV_EXTRACT || nor_danger(off/NOR_UNIT)) ? subset(off,data,len) : compare(off,0,len);
++    if (eg_times.programming) eg_lap(EG_PRE,&t);
+     if (r) return r==NOR_VERIFY ? NOR_NOT_ERASED : r;
+     if (!alive()) return NOR_CANCEL;
+     r=command(0x06000001);
+@@ -279,9 +296,10 @@
+     if (!r) r=write_reg(0x58,0);
+     if (!r) r=rmw(0x40,4);
+     uint32_t original=off, total=len; const uint8_t *source=data;
++    if (eg_times.programming) { ++eg_times.batches; eg_lap(EG_SETUP,&t); }
+     nor_diag.phase=3;
+     while (!r && len) {
+-        if (!alive()) { r=NOR_CANCEL; break; }
++        if (!alive() || (prepared && whiteboard_flash_cancelled())) { r=NOR_CANCEL; break; }
+         unsigned n=256-(off&255); if (n>len) n=len;
+         r=write_reg(0x1c,off);
+         if (!r) r=write_reg(0x78,off);
+@@ -294,24 +312,53 @@
+             if (nor_hw_write(NOR_BASE+off+i,word)) r=NOR_BUS;
+         }
+         if (!r) {
++            if (eg_times.programming) eg_lap(EG_FEED,&t);
+             unsigned budget=NOR_PROGRAM_SLICES;
+             r=poll(0x70,0x20,0x20,&budget);
+             /* FACT fresh R|0x20 after completion; loader also does it after
+              * its timeout. UNKNOWN abort semantics: retain error and poison. */
+             int ack=rmw(0x70,0x20); if (!r) r=ack;
+             if (r) { int clear=rmw(0x40,4); if (clear) nor_diag.cleanup=clear; }
++            if (eg_times.programming) {
++                if (!r) ++eg_times.pages;
++                eg_lap(EG_WAIT,&t);
++            }
++        } else if (eg_times.programming) {
++            eg_lap(EG_FEED,&t);
+         }
+         off+=n; data+=n; len-=n;
+-        nor_hw_pause();
++        if (prepared) {
++            /* Every physical page still services EP0/cancel after its ACK.
++             * No delay floor is needed after a successful page. Busy polling
++             * retains the bounded backoff in poll(). */
++            patch_control_point();
++            if (eg_times.programming) eg_lap(EG_SERVICE,&t);
++        } else {
++            service_nor();
++            if (eg_times.programming) t=eg_now();
++        }
+     }
+     nor_diag.phase=4;
+     int cleanup=setup ? write_reg(0,0x030000c9) : 0;
+     int more=write_reg(0x58,2); if (!cleanup) cleanup=more;
+     more=command(0x04000001); if (!cleanup) cleanup=more;
+     if (!cleanup) cleanup=(int)nor_diag.cleanup;
++    if (eg_times.programming) eg_lap(EG_CLOSE,&t);
+     if (!r && !alive()) r=NOR_CANCEL;
+-    if (!r && !cleanup) { nor_diag.phase=5; r=compare(original,source,total); }
++    if (!r && !cleanup && !prepared) { nor_diag.phase=5; r=compare(original,source,total); }
++    if (eg_times.programming) eg_lap(EG_POST,&t);
+     return finish(r,cleanup);
++}
++int nor_program(uint32_t off,const uint8_t *data,uint32_t len) {
++    return program(off,data,len,0);
++}
++int nor_eg_program(uint32_t offset,const uint8_t *data,uint32_t len) {
++    if (!shell_patch_committed() || !eg_times.active || offset>NOR_UNIT-EG_BATCH_BYTES ||
++        offset%EG_BATCH_BYTES || len!=EG_BATCH_BYTES) return NOR_ARGUMENT;
++    eg_times.programming=1;
++    int r=program(FLASH_SCRATCH_UNIT*NOR_UNIT+offset,data,len,EG_BATCH_BYTES>FLASH_NOR_PAGE);
++    eg_times.programming=0;
++    return r;
+ }
+ int nor_erase(uint32_t unit) {
+     if (unit>=NOR_BOUND/NOR_UNIT) return NOR_ARGUMENT;
+--- a/patch_job.c
++++ b/patch_job.c
+@@ -8,6 +8,7 @@
+ #if PAYLOAD_FLASH_SCRATCH_TRIAL
+ #include "client_dispatch.h"
+ #include "client_flash_trial.h"
++#include "eg_perf.h"
+ #endif
+ #include "patch_job.h"
+ #include "nor.h"
+@@ -214,6 +215,20 @@
+             e = PATCH_IO;
+ #if PAYLOAD_FLASH_SCRATCH_TRIAL
+     if (j.flash) {
++        if (j.trial.role==UPDATE_EG && eg_times.active) {
++            static const char *const labels[EG_TIMERS]={
++                " pre=", " setup=", " feed=", " wait_ack=", " service=", " cleanup=", " post=",
++                " erase=", " blank=", " program=", " compare="
++            };
++            uint32_t elapsed=eg_now()-eg_times.start;
++            shell_out("PERF EG");
++            field(" batch=",EG_BATCH_BYTES); field(" hz=",eg_hz()); field(" ticks=",elapsed);
++            field(" valid=",elapsed && cdc_connected() && cdc_generation()==eg_times.generation);
++            field(" sessions=",eg_times.batches); field(" pages=",eg_times.pages);
++            field(" polls=",eg_times.samples); field(" busy_slices=",eg_times.slow_polls);
++            for (unsigned i=0;i<EG_TIMERS;++i) field(labels[i],eg_times.ticks[i]);
++            shell_out("\r\n"); eg_times.active=0;
++        }
+         if (e) {
+             shell_out("ERR FLASH SCRATCH ");
+             if (PAYLOAD_DEV_EXTRACT && e==PATCH_CONFIRM &&

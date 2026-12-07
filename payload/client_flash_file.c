@@ -14,7 +14,7 @@
 
 static uint64_t source_limit(enum flash_file_source role) {
     return role == FLASH_FILE_LI ? (uint64_t)HISTORY_FIRST * HISTORY_PAGE
-                                 : NOR_BOUND - NOR_BOOT_END;
+                                 : NOR_EG_END - NOR_BOOT_END;
 }
 
 enum flash_file_scan_result flash_file_plan_begin(struct flash_file_plan *plan,
@@ -99,7 +99,7 @@ static const uint8_t encrypted_pkg_magic[32] = {
     0x8e, 0x99, 0xe4, 0xd2, 0x0a, 0x02, 0x9f, 0xb3
 };
 
-/* Detect a Vendor EG version terminator ("Ver.<ascii>\0") sitting immediately
+/* Detect a Nikon EG version terminator ("Ver.<ascii>\0") sitting immediately
  * before a 2-byte trailer (i.e. NUL at tail[n-3]), which distinguishes a
  * corrupted member trailer from a raw EG binary. */
 static int eg_has_ver_before_trailer(const uint8_t *tail, unsigned n) {
@@ -133,6 +133,74 @@ const char *flash_file_check_reason(enum flash_file_check_status status) {
     }
 }
 
+enum flash_file_check_status flash_file_check_head(enum flash_file_source role,
+    const struct patch_reader *file) {
+    if (!file || !file->read || (role != FLASH_FILE_LI && role != FLASH_FILE_EG))
+        return FF_CHK_IO;
+
+    uint64_t size = file->size;
+    /* 1. Empty or >= 128 MiB oversize bound. */
+    if (!size) return FF_CHK_EMPTY;
+    if (size >= (UINT64_C(128) << 20)) return FF_CHK_OVERSIZE;
+
+    /* 2. Inspect first up to 32 bytes for encrypted-package magic before full scan. */
+    uint8_t head[32];
+    unsigned head_len = size < sizeof head ? (unsigned)size : (unsigned)sizeof head;
+    if (file->read(file->context, 0, head, head_len))
+        return FF_CHK_IO;
+    if (head_len == sizeof encrypted_pkg_magic &&
+        !memcmp(head, encrypted_pkg_magic, sizeof encrypted_pkg_magic))
+        return FF_CHK_ENCRYPTED_PKG;
+
+    /* 3. Per-leg header signature check. */
+    if (head_len < 4u) return FF_CHK_BAD_HEADER;
+    int is_nisi = !memcmp(head, "NISI", 4u);
+    if (role == FLASH_FILE_LI) {
+        if (!is_nisi) return FF_CHK_BAD_HEADER;
+    } else {
+        if (is_nisi) return FF_CHK_LI_IN_EG;
+        uint32_t insn = (uint32_t)head[0] | ((uint32_t)head[1] << 8) |
+                        ((uint32_t)head[2] << 16) | ((uint32_t)head[3] << 24);
+        /* AArch64 encoding space (ARM ARM C4.1): op0=(insn>>25)&0xf is
+         * unallocated for 0..3 (except SVE 2), and 0xffffffff is erased NOR.
+         * Loose check rejects zero/erased/ELF/ZIP/SAPLUGIN without false negatives. */
+        if (!insn || insn == UINT32_MAX || (((insn >> 25) & 0xfu) < 4u))
+            return FF_CHK_BAD_HEADER;
+    }
+
+    /* Region size & LI alignment pre-check before reading the full file. */
+    uint64_t limit = source_limit(role);
+    if (size > limit + 2u) return FF_CHK_OVERSIZE;
+    if (role == FLASH_FILE_LI &&
+        (size % HISTORY_PAGE != 0u && !(size > 2u && size % HISTORY_PAGE == 2u)))
+        return FF_CHK_SIZE;
+    return FF_CHK_VALID;
+}
+
+static enum flash_file_check_status flash_file_classify_size_err(
+    enum flash_file_source role, uint64_t size) {
+    uint64_t limit = source_limit(role);
+    if ((role == FLASH_FILE_LI && size > 2u && size % HISTORY_PAGE == 2u) ||
+        (role == FLASH_FILE_EG && size > limit && size <= limit + 2u))
+        return FF_CHK_TRAILER;
+    return FF_CHK_SIZE;
+}
+
+enum flash_file_check_status flash_file_check_tail(enum flash_file_source role,
+    const struct patch_reader *file, const struct flash_file_info *info) {
+    if (!file || !file->read || !info) return FF_CHK_IO;
+    uint64_t size = file->size;
+    if (role == FLASH_FILE_EG && info->form == FLASH_FILE_RAW && size >= 8u) {
+        uint8_t tail[32];
+        unsigned tail_n = size < sizeof tail ? (unsigned)size : (unsigned)sizeof tail;
+        if (file->read(file->context, size - tail_n, tail, tail_n))
+            return FF_CHK_IO;
+        if (eg_has_ver_before_trailer(tail, tail_n))
+            return FF_CHK_TRAILER;
+    }
+    return FF_CHK_VALID;
+}
+
 enum flash_file_check_status flash_file_check(enum flash_file_source role,
     const struct patch_reader *file, uint8_t *work, unsigned capacity,
     int (*poll)(void *), void *poll_ctx, struct flash_file_check_report *out) {
@@ -142,44 +210,10 @@ enum flash_file_check_status flash_file_check(enum flash_file_source role,
         (role != FLASH_FILE_LI && role != FLASH_FILE_EG))
         return out->status = FF_CHK_IO;
 
-    uint64_t size = file->size;
-    /* 1. Empty or >= 128 MiB oversize bound. */
-    if (!size) return out->status = FF_CHK_EMPTY;
-    if (size >= (UINT64_C(128) << 20)) return out->status = FF_CHK_OVERSIZE;
+    enum flash_file_check_status st = flash_file_check_head(role, file);
+    if (st != FF_CHK_VALID) return out->status = st;
 
-    /* 2. Inspect first up to 32 bytes for encrypted-package magic before full scan. */
-    uint8_t head[32];
-    unsigned head_len = size < sizeof head ? (unsigned)size : (unsigned)sizeof head;
-    if (file->read(file->context, 0, head, head_len))
-        return out->status = FF_CHK_IO;
-    if (head_len == sizeof encrypted_pkg_magic &&
-        !memcmp(head, encrypted_pkg_magic, sizeof encrypted_pkg_magic))
-        return out->status = FF_CHK_ENCRYPTED_PKG;
-
-    /* 3. Per-leg header signature check. */
-    if (head_len < 4u) return out->status = FF_CHK_BAD_HEADER;
-    int is_nisi = !memcmp(head, "NISI", 4u);
-    if (role == FLASH_FILE_LI) {
-        if (!is_nisi) return out->status = FF_CHK_BAD_HEADER;
-    } else {
-        if (is_nisi) return out->status = FF_CHK_LI_IN_EG;
-        uint32_t insn = (uint32_t)head[0] | ((uint32_t)head[1] << 8) |
-                        ((uint32_t)head[2] << 16) | ((uint32_t)head[3] << 24);
-        /* AArch64 encoding space (ARM ARM C4.1): op0=(insn>>25)&0xf is
-         * unallocated for 0..3 (except SVE 2), and 0xffffffff is erased NOR.
-         * Loose check rejects zero/erased/ELF/ZIP/SAPLUGIN without false negatives. */
-        if (!insn || insn == UINT32_MAX || (((insn >> 25) & 0xfu) < 4u))
-            return out->status = FF_CHK_BAD_HEADER;
-    }
-
-    /* Region size & LI alignment pre-check before reading the full file. */
-    uint64_t limit = source_limit(role);
-    if (size > limit + 2u) return out->status = FF_CHK_OVERSIZE;
-    if (role == FLASH_FILE_LI &&
-        (size % HISTORY_PAGE != 0u && !(size > 2u && size % HISTORY_PAGE == 2u)))
-        return out->status = FF_CHK_SIZE;
-
-    /* 4. Reuse flash_file_plan_step() chunked reader for BE16 member trailer check. */
+    /* Reuse flash_file_plan_step() chunked reader for BE16 member trailer check. */
     struct flash_file_plan plan;
     enum flash_file_scan_result r = flash_file_plan_begin(&plan,
         role == FLASH_FILE_EG ? file : NULL,
@@ -189,30 +223,38 @@ enum flash_file_check_status flash_file_check(enum flash_file_source role,
         r = flash_file_plan_step(&plan, work, capacity);
     }
     if (r == FLASH_FILE_IO) return out->status = FF_CHK_IO;
-    if (r == FLASH_FILE_SIZE) {
-        if ((role == FLASH_FILE_LI && size > 2u && size % HISTORY_PAGE == 2u) ||
-            (role == FLASH_FILE_EG && size > limit && size <= limit + 2u))
-            return out->status = FF_CHK_TRAILER;
-        return out->status = FF_CHK_SIZE;
-    }
+    if (r == FLASH_FILE_SIZE)
+        return out->status = flash_file_classify_size_err(role, file->size);
     if (r != FLASH_FILE_DONE) return out->status = FF_CHK_IO;
 
     out->info = plan.info[role];
-    if (role == FLASH_FILE_EG && out->info.form == FLASH_FILE_RAW && size >= 8u) {
-        uint8_t tail[32];
-        unsigned tail_n = size < sizeof tail ? (unsigned)size : (unsigned)sizeof tail;
-        if (file->read(file->context, size - tail_n, tail, tail_n))
-            return out->status = FF_CHK_IO;
-        if (eg_has_ver_before_trailer(tail, tail_n))
-            return out->status = FF_CHK_TRAILER;
-    }
-    return out->status = FF_CHK_VALID;
+    return out->status = flash_file_check_tail(role, file, &out->info);
 }
 
-enum { FF_EG_BASE_UNIT = NOR_BOOT_END / NOR_UNIT };
+enum {
+    FF_EG_BASE_UNIT = NOR_BOOT_END / NOR_UNIT,
+    FF_EG_END_UNIT  = NOR_EG_END / NOR_UNIT
+};
 _Static_assert(NOR_UNIT == FLASH_GROUP_BYTES && NAND_FTL_LPAGE_BYTES == FLASH_LPAGE &&
-               NOR_BOOT_END % NOR_UNIT == 0, "flash file geometry");
+               NOR_BOOT_END % NOR_UNIT == 0 && NOR_EG_END % NOR_UNIT == 0 &&
+               NOR_BOOT_END < NOR_EG_END && NOR_EG_END <= NOR_BOUND, "flash file geometry");
 
+static int ff_eg_erase(void *ctx, uint32_t g) {
+    const struct flash_file *f = ctx;
+    uint32_t u = FF_EG_BASE_UNIT + f->unit + g;
+    if (g || u < FF_EG_BASE_UNIT || u >= FF_EG_END_UNIT) return NOR_ARGUMENT;
+    return nor_flash_erase(u);
+}
+
+static int ff_eg_read(void *ctx, uint32_t g, uint32_t off, uint8_t *p, uint32_t n) {
+    const struct flash_file *f = ctx;
+    uint32_t u = FF_EG_BASE_UNIT + f->unit + g;
+    if (g || u < FF_EG_BASE_UNIT || u >= FF_EG_END_UNIT || off >= NOR_UNIT || n > NOR_UNIT - off)
+        return NOR_ARGUMENT;
+    return nor_flash_read(u * NOR_UNIT + off, p, n);
+}
+
+#if FF_SMP_RING
 /* Shared DRAM unit ring for parallel `flash both`:
  * - CPU0 (boot core) owns all NVMe/FatFs card reads (both LI pages and EG
  *   unit prefetch into ring slots), the entire LI leg, whiteboard, and USB.
@@ -317,32 +359,17 @@ static int ring_cancelled(const struct flash_eg_ring *ring) {
     return c != 0;
 }
 
-static int ff_eg_erase(void *ctx, uint32_t g) {
-    const struct flash_file *f = ctx;
-    uint32_t u = FF_EG_BASE_UNIT + f->unit + g;
-    if (g || u < FF_EG_BASE_UNIT || u >= NOR_BOUND / NOR_UNIT) return NOR_ARGUMENT;
-    return nor_flash_erase(u);
-}
-
-static int ff_eg_read(void *ctx, uint32_t g, uint32_t off, uint8_t *p, uint32_t n) {
-    const struct flash_file *f = ctx;
-    uint32_t u = FF_EG_BASE_UNIT + f->unit + g;
-    if (g || u < FF_EG_BASE_UNIT || u >= NOR_BOUND / NOR_UNIT || off >= NOR_UNIT || n > NOR_UNIT - off)
-        return NOR_ARGUMENT;
-    return nor_flash_read(u * NOR_UNIT + off, p, n);
-}
-
 static int ff_worker_eg_erase(void *ctx, uint32_t g) {
     const struct flash_eg_worker *wk = ctx;
     uint32_t u = wk->unit + g;
-    if (g || u < FF_EG_BASE_UNIT || u >= NOR_BOUND / NOR_UNIT) return NOR_ARGUMENT;
+    if (g || u < FF_EG_BASE_UNIT || u >= FF_EG_END_UNIT) return NOR_ARGUMENT;
     return nor_flash_erase(u);
 }
 
 static int ff_worker_eg_read(void *ctx, uint32_t g, uint32_t off, uint8_t *p, uint32_t n) {
     const struct flash_eg_worker *wk = ctx;
     uint32_t u = wk->unit + g;
-    if (g || u < FF_EG_BASE_UNIT || u >= NOR_BOUND / NOR_UNIT || off >= NOR_UNIT || n > NOR_UNIT - off)
+    if (g || u < FF_EG_BASE_UNIT || u >= FF_EG_END_UNIT || off >= NOR_UNIT || n > NOR_UNIT - off)
         return NOR_ARGUMENT;
     return nor_flash_read(u * NOR_UNIT + off, p, n);
 }
@@ -430,7 +457,9 @@ static int flash_eg_worker_poll(struct flash_eg_ring *ring, struct flash_eg_work
 
     enum flash_result r = FS_MORE;
     if (phase == FS_PROGRAM) {
-        int rc = nor_flash_program(wk->unit, wk->slot_buf, NOR_UNIT);
+        int rc = (wk->unit < FF_EG_BASE_UNIT || wk->unit >= FF_EG_END_UNIT)
+            ? NOR_ARGUMENT
+            : nor_flash_program(wk->unit, wk->slot_buf, NOR_UNIT);
         if (rc == NOR_CANCEL || ring_cancelled(ring))
             return worker_finish(ring, PATCH_CANCELLED, 0);
         if (!rc) {
@@ -555,6 +584,11 @@ void flash_file_abort_join(struct flash_file *f) {
     f->parallel_active = 0;
     sync_both_whiteboard(f, ring);
 }
+#else
+void flash_file_abort_join(struct flash_file *f) {
+    (void)f;
+}
+#endif
 
 static void finalize_one_leg(struct flash_leg_progress *leg, int result) {
     if (leg->state == SAP1_LEG_DONE || leg->state == SAP1_LEG_ERROR || leg->state == SAP1_LEG_CANCELLED)
@@ -581,6 +615,30 @@ void flash_file_finalize_legs(struct flash_file *f, int result) {
 
 static int scan_step(struct flash_file *f, const struct patch_reader *eg,
                      const struct patch_reader *li, uint8_t *work, unsigned capacity) {
+    if (!f->force && !f->check_head_done) {
+        f->check_head_done = 1;
+        int failed = 0, io_fail = 0;
+        if (eg) {
+            enum flash_file_check_status st = flash_file_check_head(FLASH_FILE_EG, eg);
+            f->check_status[FLASH_FILE_EG] = (uint8_t)st;
+            if (st != FF_CHK_VALID) {
+                f->check_ready[FLASH_FILE_EG] = 1;
+                failed = 1;
+                if (st == FF_CHK_IO) io_fail = 1;
+            }
+        }
+        if (li) {
+            enum flash_file_check_status st = flash_file_check_head(FLASH_FILE_LI, li);
+            f->check_status[FLASH_FILE_LI] = (uint8_t)st;
+            if (st != FF_CHK_VALID) {
+                f->check_ready[FLASH_FILE_LI] = 1;
+                failed = 1;
+                if (st == FF_CHK_IO) io_fail = 1;
+            }
+        }
+        if (failed)
+            return io_fail ? (whiteboard_cancelled() ? PATCH_CANCELLED : PATCH_IO) : PATCH_FORMAT;
+    }
     if (!f->plan_started) {
         f->plan_started = 1;
         if (flash_file_plan_begin(&f->plan, eg, li) != FLASH_FILE_MORE)
@@ -592,12 +650,26 @@ static int scan_step(struct flash_file *f, const struct patch_reader *eg,
     struct published_whiteboard *w = whiteboard_writer();
     w->job.activity = WB_PLAN;
     if (r == FLASH_FILE_MORE) {
+        if (!f->force && f->plan.current != cur) {
+            enum flash_file_check_status st = flash_file_check_tail(cur, file, &f->plan.info[cur]);
+            f->check_status[cur] = (uint8_t)st;
+            f->check_ready[cur] = 1;
+            if (st != FF_CHK_VALID)
+                return st == FF_CHK_IO ? (whiteboard_cancelled() ? PATCH_CANCELLED : PATCH_IO) : PATCH_FORMAT;
+        }
         const struct patch_reader *active = f->plan.files[f->plan.current];
         w->job.step_done = f->plan.position > UINT32_MAX ? UINT32_MAX : (uint32_t)f->plan.position;
         w->job.step_total = active && active->size <= UINT32_MAX ? (uint32_t)active->size : UINT32_MAX;
         return PATCH_OK;
     }
     if (r == FLASH_FILE_DONE) {
+        if (!f->force) {
+            enum flash_file_check_status st = flash_file_check_tail(cur, file, &f->plan.info[cur]);
+            f->check_status[cur] = (uint8_t)st;
+            f->check_ready[cur] = 1;
+            if (st != FF_CHK_VALID)
+                return st == FF_CHK_IO ? (whiteboard_cancelled() ? PATCH_CANCELLED : PATCH_IO) : PATCH_FORMAT;
+        }
         w->job.step_done = file && file->size <= UINT32_MAX ? (uint32_t)file->size : UINT32_MAX;
         w->job.step_total = w->job.step_done;
         uint32_t total = 0;
@@ -628,7 +700,18 @@ static int scan_step(struct flash_file *f, const struct patch_reader *eg,
                  : (f->which & FF_WHICH_LI) ? FF_EXEC_LI : FF_EXEC_EG;
         return PATCH_OK;
     }
-    if (r == FLASH_FILE_IO) return whiteboard_cancelled() ? PATCH_CANCELLED : PATCH_IO;
+    if (r == FLASH_FILE_IO) {
+        if (whiteboard_cancelled()) return PATCH_CANCELLED;
+        if (!f->force) {
+            f->check_status[cur] = FF_CHK_IO;
+            f->check_ready[cur] = 1;
+        }
+        return PATCH_IO;
+    }
+    if (!f->force) {
+        f->check_status[cur] = (uint8_t)flash_file_classify_size_err(cur, file ? file->size : 0);
+        f->check_ready[cur] = 1;
+    }
     return PATCH_FORMAT;
 }
 
@@ -813,9 +896,12 @@ static int exec_eg_step(struct flash_file *f, const struct patch_reader *eg,
     }
     enum flash_result r = FS_MORE;
     if (phase == FS_PROGRAM) {
-        /* Whole-unit NOR session: FS_BLANK just proved all 128 KiB erased and
+        /* Whole-unit NOR session: FS_BLANK just proved all NOR_UNIT erased and
          * FS_COMPARE verifies every byte after programming. */
-        int rc = nor_flash_program(FF_EG_BASE_UNIT + f->unit, stage, NOR_UNIT);
+        uint32_t u = FF_EG_BASE_UNIT + f->unit;
+        int rc = (u < FF_EG_BASE_UNIT || u >= FF_EG_END_UNIT)
+            ? NOR_ARGUMENT
+            : nor_flash_program(u, stage, NOR_UNIT);
         if (rc == NOR_CANCEL || whiteboard_cancelled()) return PATCH_CANCELLED;
         if (!rc) {
             s->phase = FS_COMPARE;
@@ -881,6 +967,7 @@ static int exec_eg_step(struct flash_file *f, const struct patch_reader *eg,
     return out_rc;
 }
 
+#if FF_SMP_RING
 static void sync_both_whiteboard(struct flash_file *f, const struct flash_eg_ring *ring) {
     /* Lock-free atomic snapshot of CPU1's cache line 2 + CPU0's LI counters.
      * Safe to invoke from whiteboard_encode() during EP0 or sideband STATUS
@@ -1272,6 +1359,29 @@ static int exec_both_step(struct flash_file *f, const struct patch_reader *eg,
     f->phase = FF_DONE;
     return PATCH_OK;
 }
+#else
+static int exec_both_step(struct flash_file *f, const struct patch_reader *eg,
+                          const struct patch_reader *li, uint8_t *stage,
+                          uint8_t *work, unsigned capacity) {
+    (void)work;
+    if (!eg || !li || !stage || capacity < FLASH_LPAGE) return PATCH_STATE;
+    const struct flash_file_info *li_info = &f->plan.info[FLASH_FILE_LI];
+    if (li_info->units > HISTORY_FIRST) return PATCH_TARGET;
+    if (whiteboard_cancelled()) return PATCH_CANCELLED;
+    struct published_whiteboard *w = whiteboard_writer();
+    f->li_verified = 0;
+    f->li_failures = 0;
+    w->flash_legs.active = 1u;
+    w->flash_legs.mode = SAP1_FLASH_MODE_SEQUENTIAL;
+    w->flash_legs.li.state = SAP1_LEG_RUNNING;
+    w->flash_legs.eg.state = SAP1_LEG_IDLE;
+    f->phase = FF_EXEC_LI;
+    f->unit = 0;
+    f->seq_active = 0;
+    f->li_buf_count = 0;
+    return PATCH_OK;
+}
+#endif
 
 int flash_file_step(struct flash_file *f, const struct patch_reader *eg,
                     const struct patch_reader *li, uint8_t *stage,

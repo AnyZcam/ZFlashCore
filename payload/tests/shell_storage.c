@@ -132,7 +132,7 @@ static void make_fat32(void) {
     wr16(b+24,63);wr16(b+26,255);wr32(b+28,part);wr32(b+32,volsectors);
     wr32(b+36,fatsz);wr32(b+44,2);wr16(b+48,1);wr16(b+50,6);
     b[64]=0x80;b[66]=0x29;wr32(b+67,0x20261106);
-    memcpy(b+71,"m1 TEST ",11);memcpy(b+82,"FAT32   ",8);wr16(b+510,0xaa55);
+    memcpy(b+71,"Z6III TEST ",11);memcpy(b+82,"FAT32   ",8);wr16(b+510,0xaa55);
     unsigned char *fi=b+512;wr32(fi,0x41615252);wr32(fi+484,0x61417272);
     wr32(fi+488,(volsectors-32-2*fatsz)/cluster_sectors-1);wr32(fi+492,2);wr32(fi+508,0xaa550000);
     memcpy(b+6*512,b,512);memcpy(b+7*512,fi,512);

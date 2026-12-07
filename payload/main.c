@@ -10,7 +10,7 @@
 extern unsigned char __usb_dma_start[], __usb_dma_end[];
 #ifdef USB_SHELL
 #include "ff.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "shell.h"
 #ifdef PAYLOAD_SAPPATCH
 #include "patch_job.h"
@@ -39,8 +39,19 @@ static uint64_t budget_ticks, led_ticks;
 static unsigned led_enabled, led_mode, led_phase, led_us, configured_seen;
 static unsigned mount_warning;
 extern unsigned shell_idle(void);
+#if defined(PAYLOAD_MODEL_Z9) && !defined(USB_HOST_TEST)
+static unsigned z9_vbus_state; /* 0=boot, 1=WAIT_VBUS (1 Hz), 2=ATTACH_BRINGUP */
+#endif
 static void zr_led_mode(unsigned mode) {
-    led_mode=mode; led_phase=led_us=0; platform_led_set(1);
+    led_mode=mode; led_phase=led_us=0;
+#ifdef PAYLOAD_MODEL_Z9
+    if (mode==2 && z9_bisect_fail_stage) {
+        led_phase = 2u * ((unsigned)z9_bisect_fail_stage + (unsigned)z9_bisect_fail_code) - 1u;
+        platform_led_set(0);
+        return;
+    }
+#endif
+    platform_led_set(1);
 }
 static void zr_led_service(void) {
     uint64_t now=platform_console_ticks(), elapsed=(now-led_ticks)/PAYLOAD_COUNTER_TICKS_US;
@@ -50,7 +61,12 @@ static void zr_led_service(void) {
     if (mount_warning) {
         if (led_mode!=26) zr_led_mode(26);
     } else if (!usb_started) {
+#if defined(PAYLOAD_MODEL_Z9) && !defined(USB_HOST_TEST)
+        unsigned want = z9_vbus_state == 1u ? 4u : z9_vbus_state == 2u ? 2u : 1u;
+        if (led_mode!=want) zr_led_mode(want);
+#else
         if (led_mode!=1) zr_led_mode(1);
+#endif
     } else if (!configured) {
         configured_seen=0;
         if (led_mode!=2) zr_led_mode(2);
@@ -58,6 +74,35 @@ static void zr_led_service(void) {
         unsigned want=configured_seen && shell_idle() ? 3 : 5;
         if (led_mode!=want) zr_led_mode(want);
     }
+#if defined(PAYLOAD_MODEL_Z9) && !defined(USB_HOST_TEST)
+    if (led_mode==4) {
+        /* WAIT_VBUS ready cadence: steady 1 Hz (500 ms ON / 500 ms OFF). */
+        led_us+=(unsigned)elapsed;
+        if (led_us>=500000u) {
+            led_us-=500000u;
+            led_phase^=1u;
+            platform_led_set(!led_phase);
+        }
+        return;
+    }
+    if (led_mode==2) {
+        unsigned n = z9_bisect_fail_stage, m = z9_bisect_fail_code;
+        if (!n) {
+            platform_led_set(1);
+            return;
+        }
+        led_us+=(unsigned)elapsed;
+        unsigned total = 2u * (n + m);
+        unsigned duration = (led_phase == 2u * n - 1u) ? 2000000u :
+            (led_phase == total - 1u) ? 3000000u : 500000u;
+        if (led_us >= duration) {
+            led_us -= duration;
+            if (++led_phase >= total) led_phase = 0;
+            platform_led_set(!(led_phase & 1u));
+        }
+        return;
+    }
+#endif
     led_us+=(unsigned)elapsed;
     unsigned duration;
     if (led_mode==26) duration=led_phase==0 ? 1000000 :
@@ -67,7 +112,13 @@ static void zr_led_service(void) {
     if (led_us>=duration) {
         led_us-=duration; ++led_phase;
         if (led_mode==26 && led_phase==55) {
-            mount_warning=0; zr_led_mode(configured ? 5 : 2); return;
+            mount_warning=0;
+#if defined(PAYLOAD_MODEL_Z9) && !defined(USB_HOST_TEST)
+            zr_led_mode(configured ? 5 : usb_started ? 2 : z9_vbus_state == 1u ? 4 : z9_vbus_state == 2u ? 2 : 1);
+#else
+            zr_led_mode(configured ? 5 : 2);
+#endif
+            return;
         }
         if (led_mode!=26 && led_phase==2*led_mode) {
             led_phase=0;
@@ -78,10 +129,68 @@ static void zr_led_service(void) {
 }
 /* Used during bounded board/controller waits as well as steady-state work. */
 void platform_delay_progress(unsigned us) { (void)us; zr_led_service(); }
+#if defined(PAYLOAD_MODEL_Z9) && !defined(USB_HOST_TEST)
+static __attribute__((noinline)) void z9_wait_vbus_attach(void) {
+    /* Phase A late-USB (matches Z9 MAIN 0x40315cb0..0x40316258): wait
+     * indefinitely on SoC GPIO 0xc8 (0x0d151038 bit 10) with 5x10 ms debounce
+     * and 1 Hz ready blink, then run bounce-safe PI3USB9201 prepare before
+     * usb_init() commits to EXS/PHY/TCA/DWC3. */
+    uint64_t wait_t0 = platform_console_ticks(), sample_t = wait_t0;
+    uint32_t vbus_hist = 0u;
+    z9_vbus_state = 1u;
+    budget_ticks = led_ticks = wait_t0;
+    if (!mount_warning) zr_led_mode(4);
+    for (;;) {
+        zr_led_service();
+        uint64_t now = platform_console_ticks();
+        if ((now - sample_t) < (uint64_t)PAYLOAD_COUNTER_TICKS_MS * 10u) {
+            platform_delay_us(100);
+            continue;
+        }
+        sample_t = now;
+        unsigned vbus = z9_vbus_present();
+        if (z9_bisect_fail_stage) {
+            if (!vbus) {
+                z9_bisect_fail_stage = 0u; z9_bisect_fail_code = 0u;
+                vbus_hist = 0u; z9_vbus_state = 1u;
+                if (!mount_warning) zr_led_mode(4);
+            }
+            continue;
+        }
+        vbus_hist = (vbus_hist << 1) | vbus;
+        if ((vbus_hist & 0x1fu) != 0x1fu) continue;
+        z9_bisect_diag.vbus_wait_ms = (uint32_t)((now - wait_t0) / PAYLOAD_COUNTER_TICKS_MS);
+        z9_vbus_state = 2u;
+        if (!mount_warning) zr_led_mode(2);
+        int prep = z9_usb_attach_prepare();
+        if (prep == 0) {
+            ++z9_bisect_diag.vbus_bounces;
+            vbus_hist = 0u; z9_vbus_state = 1u;
+            if (!mount_warning) zr_led_mode(4);
+            sample_t = platform_console_ticks();
+            continue;
+        }
+        if (prep < 0) {
+            if (!mount_warning) zr_led_mode(2);
+            sample_t = platform_console_ticks();
+            continue;
+        }
+        return;
+    }
+}
+#endif
 static void zr_account(void) {
     uint64_t now=platform_console_ticks(), us=(now-budget_ticks)/PAYLOAD_COUNTER_TICKS_US;
     budget_ticks+=us*PAYLOAD_COUNTER_TICKS_US;
-    if (usb_started) { (void)usb_tick((unsigned)us); shell_tick((unsigned)us); }
+    if (usb_started) {
+#ifdef PAYLOAD_MODEL_Z9
+        /* Allow indefinite host attach/enumeration without 30 s halt. */
+        if (usb_configuration()) (void)usb_tick((unsigned)us);
+#else
+        (void)usb_tick((unsigned)us);
+#endif
+        shell_tick((unsigned)us);
+    }
     zr_led_service();
 }
 #endif
@@ -148,7 +257,7 @@ int main(void) {
 #ifndef PAYLOAD_NO_NAND
     if (whiteboard_get()->info.mount!=WB_ARENA_UNAVAILABLE) nand_cold_init();
 #endif
-    int fs_result = nvme_init_after_asm();
+    int fs_result = blk_init_after_asm();
     if (!fs_result) fs_result = f_mount(&volume, "0:", 1);
     app_diag.result = (unsigned)fs_result;
     if (fs_result) app_diag.stage = 26; /* Nonfatal, serviced LED warning below. */
@@ -167,6 +276,15 @@ int main(void) {
         __usb_dma_start, (uint64_t)(uintptr_t)__usb_dma_start,
         (size_t)(__usb_dma_end - __usb_dma_start)
     };
+#if defined(PAYLOAD_MODEL_Z9) && defined(USB_SHELL) && !defined(USB_HOST_TEST)
+    mount_warning = fs_result != 0;
+    z9_wait_vbus_attach();
+    int usb_rc = usb_init(&memory, 0u);
+    usb_started = (usb_rc == 0);
+    budget_ticks = led_ticks = platform_console_ticks();
+    if (usb_started && !mount_warning) zr_led_mode(2);
+    usb_require(usb_rc);
+#else
     usb_require(usb_init(&memory, USB_PORTPARAM));
 #ifdef USB_SHELL
     usb_started = 1;
@@ -175,6 +293,7 @@ int main(void) {
     mount_warning=fs_result!=0; zr_led_mode(2);
 #else
     unsigned warning = fs_result != 0, warning_phase = 0, warning_us = 0;
+#endif
 #endif
 #endif
 #ifndef PAYLOAD_MILESTONE_C
@@ -253,7 +372,7 @@ int main(void) {
 #else
 #include "ff.h"
 #include "diskio.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "platform.h"
 #include <string.h>
 /* LED conveys stage; this retained diagnostic also holds the exact result. */
@@ -269,10 +388,10 @@ static void require(unsigned stage, int result) {
 }
 int main(void) {
     platform_dots(1); /* C reached, after the four asm admin commands. */
-    require(1, nvme_init_after_asm());
+    require(1, blk_init_after_asm());
     require(2, f_mount(&volume, "0:", 1));
     /* This test writes only a partitioned FAT32 volume. No formatter. */
-    require(3, volume.fs_type != FS_FAT32 || volume.volbase < NVME_WRITE_FLOOR);
+    require(3, volume.fs_type != FS_FAT32 || volume.volbase < BLK_WRITE_FLOOR);
     require(4, f_open(&file, path, FA_CREATE_ALWAYS | FA_WRITE));
     UINT bytes = 0;
     require(5, f_write(&file, message, sizeof message - 1, &bytes));

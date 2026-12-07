@@ -78,8 +78,10 @@ def verify(path, expected_text=None):
                 assert exchange((line+"\n").encode())==f"ERR {diagnostic}\r\n> ".encode(),line
             for line in (f"peek {end} 4",f"mem read {end} 4",f"poke {end} 0",f"mem write {end} 0"):
                 assert exchange((line+"\n").encode())==b"ERR unsupported (2)\r\n> ",line
-            for spelling in ("nor program","nor erase","nor write","nor push",
-                             "nand write","nand erase","nand lwrite","nand ldiscard"):
+            for spelling in ("nor program","nor erase","nor write","nor push"):
+                reply=exchange((spelling+"  ?\n").encode("ascii"))
+                assert reply.startswith(b"ERR ") and reply.endswith(b" (100)\r\n> "),(spelling,reply)
+            for spelling in ("nand write","nand erase","nand lwrite","nand ldiscard"):
                 reply=exchange((spelling+"  ?\n").encode("ascii"))
                 assert reply==b"ERR unsupported (2)\r\n> ",(spelling,reply)
         assert exchange(b"api 1\n")==b"OK API 1\r\n"
@@ -88,7 +90,7 @@ def verify(path, expected_text=None):
     # Only normal transport polling can run while these observers are active.
     for name in ("sap1_worker_active","sap1_worker_local","sap1_worker_step","sap1_worker_challenge",
                  "sap1_worker_stream","sap1_worker_end","patch_job_active","client_card_active",
-                 "nvme_is_ready","nf_read_ready","platform_console_ticks","perf_clock"):
+                 "nvme_is_ready","sd_is_ready","nf_read_ready","platform_console_ticks","perf_clock"):
         hook(name,trap)
     nonce=0x0102030405060708;epoch=struct.pack("<IQ",7,nonce)
     h=frames(exchange(request(1,0,struct.pack("<BBHQ",1,1,0,nonce))))
@@ -114,13 +116,20 @@ def verify(path, expected_text=None):
     reboot=frames(exchange(request(0x28,reboot_id,epoch)))
     assert reboot==[(0x80,9 if cap[8] else 2,reboot_id,epoch+b"\x28"+bytes(11))],reboot
     assert bitmap[0x18//8]&1
-    for rid,op in enumerate((0x12,0x18,0x16),reboot_id+1):
+    for rid,op in enumerate((0x12,0x16),reboot_id+1):
         reply=frames(exchange(request(op,rid,epoch+b"\x01")))
         assert len(reply)==1 and reply[0][:3]==(128,1,rid)
+    rid=reboot_id+3
+    reply=frames(exchange(request(0x18,rid,epoch+b"\x02")))
+    assert len(reply)==1 and reply[0][:3]==(128,1,rid)
     rid=reboot_id+4
     reply=frames(exchange(request(0x18,rid,epoch)))
     assert reply[-1][:3]==(128,9,rid)
     assert b"".join(x[3][12:] for x in reply[:-1])==b"HISTORY state=unavailable revertable=no\r\n"
+    rid=reboot_id+5
+    reply=frames(exchange(request(0x18,rid,epoch+b"\x01")))
+    assert reply[-1][:3]==(128,9,rid)
+    assert b"".join(x[3][12:] for x in reply[:-1])==b"HISTORY state=unavailable\r\n"
     print(f"PASS legacy argumentless 0x28 returned {'UNAVAILABLE' if cap[8] else 'UNSUPPORTED'}, one FIN and no job")
     print(f"PASS {len(ops)} dev IDs incl. holes, installed boundary and bad operands under storage traps")
     print(f"PASS linked SAP1 dev={cap[8]} text={cap[9]} gates={cap[10]} short I/O, observer traps, deepest stack write {stack-16-lowest_stack} B")
@@ -129,5 +138,5 @@ if __name__=="__main__":
         for name in sys.argv[1:]:verify(name)
     else:
         out=Path(__file__).resolve().parents[2]/"out"
-        for model in ("zr","alt"):
+        for model in ("zr","z8","z6iii","zf","z5ii","z9"):
             verify(out/f"{model}-n-framed"/"build/payload.elf", expected_text=0)

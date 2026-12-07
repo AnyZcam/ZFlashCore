@@ -14,7 +14,7 @@
 #include "model_profile.h"
 #include "usb/cdc.h"
 #include "ff.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include "probe.h"
 #include "app_diag.h"
 #include "usb/usb.h"
@@ -43,7 +43,17 @@ const FATFS *app_volume(void);
 #ifdef PAYLOAD_MILESTONE_N
 #define BUILD_ID NAND_BUILD_ID
 #elif defined(PAYLOAD_MILESTONE_C)
-#define BUILD_ID SAPP_BUILD_PRODUCT " " SAPP_BUILD_VERSION
+#ifdef PAYLOAD_MODEL_Z8
+#define BUILD_ID "rev43 usb-shell Z8-milestone-C2"
+#elif defined(PAYLOAD_MODEL_ZF)
+#define BUILD_ID "rev43 usb-shell Zf-milestone-C2"
+#elif defined(PAYLOAD_MODEL_Z5II)
+#define BUILD_ID "rev43 usb-shell Z5II-milestone-C2"
+#elif defined(PAYLOAD_MODEL_Z9)
+#define BUILD_ID "rev43 usb-shell Z9-milestone-C2"
+#else
+#define BUILD_ID "rev43 usb-shell ZR-milestone-C2"
+#endif
 #else
 #define BUILD_ID NAND_BUILD_ID
 #endif
@@ -80,8 +90,9 @@ static struct {
     unsigned xf_code, xf_block;
     uint32_t xf_progress;
     uint32_t xf_crc;
-    uint32_t n_off, n_len, n_pos, n_hash, n_crc, n_age;
+    uint32_t n_off, n_len, n_pos, n_hash, n_crc, n_age, n_body_crc;
     unsigned n_op;
+    uint8_t n_noconfirm;
     uint8_t n_data[NOR_SHELL_DATA_MAX];
     const char *xf_phase;
     int filesystem_result;
@@ -216,7 +227,7 @@ static void close_job(void) {
     cdc_rx_end();
     if (sh.file_open) { (void)f_close(&sh.file); sh.file_open = 0; }
     if (sh.dir_open) { (void)f_closedir(&sh.dir); sh.dir_open = 0; }
-    sh.n_op=0; sh.job = IDLE;
+    sh.n_op=0; sh.n_noconfirm=0; sh.job = IDLE;
 }
 unsigned shell_fast_active(void) { return (sap1_link() && (patch_job_active() || client_card_active())) || (sh.job>=XF_CHECK && sh.job<=XF_CLOSE) || sh.job==NAND_JOB || sh.job==NAND_WRITE_JOB || sh.job==NAND_FTL_JOB || sh.job==PATCH_JOB; }
 #ifndef PAYLOAD_NO_NAND
@@ -381,6 +392,20 @@ static void nor_poison_cause(void) {
     string(" cleanup="); decimal(nor_diag.poison_cleanup);
     string(" phase="); decimal(nor_diag.poison_phase);
 }
+#ifndef PAYLOAD_NOR_READONLY
+static void nor_noconfirm_refused(unsigned unit) {
+    if (nor_diag.poisoned) {
+        string("WARNING NOR poisoned: "); nor_poison_cause();
+        string("; all units require confirmation\r\n");
+    }
+    const char *label=nor_danger_label(unit);
+    if (label) {
+        string("WARNING "); string(label);
+        string(": unit="); decimal(unit); string("\r\n");
+    }
+    error("danger/poisoned unit requires confirmation",100);
+}
+#endif
 static void nor_error(int r) {
     dev_error(r);
 #ifdef PAYLOAD_NOR_READONLY
@@ -399,7 +424,7 @@ static void nor_error(int r) {
         if (sh.n_op==N_WRITE) string(" WARNING: whole-unit erase attempted; write/readback mismatch");
 #endif
     }
-    if (streamed) string(" RESET_REQUIRED");
+    if (streamed && !sap1_link()) string(" RESET_REQUIRED");
     string("\r\n"); sh.n_op=0; sh.job=streamed ? XF_BLOCKED : PROMPT;
 }
 #ifdef PAYLOAD_NOR_RW265
@@ -447,7 +472,7 @@ static void nor_observe(unsigned opcode,uint32_t off,uint32_t len,const char *na
     sh.n_off=off; sh.n_len=len; sh.n_pos=0; sh.n_crc=UINT32_MAX;
     if (opcode==SAP1_OP_NOR_DUMP) {
         if (!root_path(name)) { error("root filename required",FR_INVALID_NAME); return; }
-        if (sh.filesystem_result || !nvme_is_ready()) { error("filesystem unavailable",sh.filesystem_result); return; }
+        if (sh.filesystem_result || !blk_is_ready()) { error("filesystem unavailable",sh.filesystem_result); return; }
         sh.xf_written=0; sh.job=ND_CHECK;
     } else if (opcode==SAP1_OP_NOR_PULL) {
         sh.xf_mode=NOR_SEND; sh.xf_total=sh.xf_left=len;
@@ -507,7 +532,7 @@ static void nor_command(char *arg) {
         char *crc_arg=no_confirm ? c : d;
         if (!number32(a,&sh.n_off) || !number32(b,&sh.n_len) || !crc_arg ||
             (no_confirm ? (d!=0) : (!c || !shell_hash8(c,&sh.n_hash))) ||
-            !crc_prefix(crc_arg) || !shell_hash8(crc_arg+4,&sh.xf_code) ||
+            !crc_prefix(crc_arg) || !shell_hash8(crc_arg+4,&sh.n_body_crc) ||
             !nor_span(sh.n_off,sh.n_len) || sh.n_len>NOR_UNIT || ((sh.n_off|sh.n_len)&3) ||
             sh.n_off/NOR_UNIT!=(sh.n_off+sh.n_len-1)/NOR_UNIT ||
             (same(op,"push") && ((sh.n_off&(NOR_UNIT-1)) || sh.n_len!=NOR_UNIT))) {
@@ -546,10 +571,11 @@ static void nor_command(char *arg) {
         }
         sh.n_op=write ? N_WRITE : N_PROGRAM;
     } else { error("unknown nor verb; use help",100); return; }
+    sh.n_noconfirm=(uint8_t)no_confirm;
     if (no_confirm) {
         unsigned unit=sh.n_off/NOR_UNIT;
         if (nor_confirm_required(unit)) {
-            sh.n_op=0; error("danger/poisoned unit requires confirmation",100); return;
+            sh.n_op=0; nor_noconfirm_refused(unit); return;
         }
         if (sh.n_op==N_UPLOAD) {
             sh.xf_mode=NOR_RECEIVE; sh.xf_total=sh.xf_left=sh.n_len;
@@ -685,7 +711,7 @@ static void nor_step(void) {
             if (sh.generation!=cdc_generation() || !cdc_connected()) return;
             if (r) nor_error(r);
             else if (sh.n_pos==sh.n_len) {
-                string("DONE "); hex(sh.xf_crc^UINT32_MAX,8); string("\r\n");
+                if (!sap1_link()) { string("DONE "); hex(sh.xf_crc^UINT32_MAX,8); string("\r\n"); }
                 sh.n_op=0; sh.job=PROMPT;
             }
             sh.n_age=0; return;
@@ -738,22 +764,36 @@ static void nor_step(void) {
             string("WARNING NOR poisoned: "); nor_poison_cause();
             string("; all units require confirmation\r\n");
         }
-        string(unit*NOR_UNIT >= 0xe0000 && unit*NOR_UNIT < 0x100000 ? "WARNING boot parameters" :
-               unit==0 ? "WARNING firststage/boot image" :
-               nor_danger(unit) ? "WARNING boot image" : "WARNING uncertain NOR state");
-        string(": can brick the device; unit="); decimal(unit); string(" hash="); hex(hash,8);
-        string("\r\ntype the unit hash again to confirm:\r\n");
-        sh.length=sh.bad_line=0; sh.job=N_CONFIRM;
-    } else {
-        if (sh.n_op==N_UPLOAD) {
-            sh.xf_mode=NOR_RECEIVE; sh.xf_total=sh.xf_left=sh.n_len;
-            sh.xf_used=sh.xf_written=sh.xf_age=sh.xf_wire=sh.xf_block=sh.n_pos=0;
-            sh.xf_crc=sh.n_crc=UINT32_MAX;
-            sh.job=sh.skip_lf ? XF_EOL : XF_OPEN; return;
+        {
+            const char *label=nor_danger_label(unit);
+            string("WARNING ");
+            string(label ? label : "uncertain NOR state");
         }
-        if (sh.n_op==N_WRITE) { string("NOR write erases WHOLE unit "); decimal(unit); string("; bytes outside range become FF\r\n"); }
-        sh.job=N_EXEC;
+        string(": can brick the camera; unit="); decimal(unit); string(" hash="); hex(hash,8);
+        if (!sap1_link()) {
+            string("\r\ntype the unit hash again to confirm:\r\n");
+            sh.length=sh.bad_line=0; sh.job=N_CONFIRM;
+            return;
+        }
+        string("\r\n");
     }
+    if (sh.n_op==N_UPLOAD) {
+        sh.xf_mode=NOR_RECEIVE; sh.xf_total=sh.xf_left=sh.n_len;
+        sh.xf_used=sh.xf_written=sh.xf_age=sh.xf_wire=sh.xf_block=sh.n_pos=0;
+        sh.xf_crc=sh.n_crc=UINT32_MAX;
+#if PAYLOAD_SAP1
+        if (sap1_link()) {
+            if (cdc_rx_pending()) { dev_error(101); sh.n_op=0; sh.job=PROMPT; sap1_fault(); return; }
+            cdc_rx_begin(sh.xf_total);
+            sh.xf_wire=1; sh.job=XF_RECV;
+            return;
+        }
+#endif
+        sh.job=sh.skip_lf ? XF_EOL : XF_OPEN;
+        return;
+    }
+    if (sh.n_op==N_WRITE) { string("NOR write erases WHOLE unit "); decimal(unit); string("; bytes outside range become FF\r\n"); }
+    sh.job=N_EXEC;
 #endif
 }
 #endif
@@ -766,7 +806,7 @@ static void xfer_error(unsigned code, const char *phase) {
 }
 static void xfer_begin(const char *arg,unsigned mode,unsigned size) {
     if (!root_path(arg)) { error("root filename required", FR_INVALID_NAME); return; }
-    if (sh.filesystem_result || !nvme_is_ready()) { error("filesystem unavailable", (unsigned)sh.filesystem_result); return; }
+    if (sh.filesystem_result || !blk_is_ready()) { error("filesystem unavailable", (unsigned)sh.filesystem_result); return; }
     if (mode==RECEIVE && cdc_rx_blocked()) { error("RX DMA quarantined",106); return; }
     sh.xf_mode = mode; sh.xf_total = sh.xf_left = (unsigned)size;
     sh.xf_used = sh.xf_written = sh.xf_age = sh.xf_wire = sh.xf_block = 0;
@@ -859,7 +899,7 @@ static STREAM_CODE void xfer_step(void) {
         if (want) {
             sh.xf_crc = PERF(PF_CRC, chunk_crc(sh.xf_crc, chunk.data, want));
             if (sh.generation != cdc_generation() || !cdc_connected()) {
-                if (chunk.lent) (void)cdc_rx_release(&chunk.lease, nvme_dma_retired());
+                if (chunk.lent) (void)cdc_rx_release(&chunk.lease, blk_dma_retired());
                 return;
             }
 #if !defined(PAYLOAD_NO_NOR) && !defined(PAYLOAD_NOR_READONLY)
@@ -906,13 +946,14 @@ static STREAM_CODE void xfer_step(void) {
         if (excess_rx()) { xfer_error(101,"excess-data"); return; }
 #if !defined(PAYLOAD_NO_NOR) && !defined(PAYLOAD_NOR_READONLY)
         if (sh.xf_mode==NOR_RECEIVE) {
-            if ((sh.xf_crc^UINT32_MAX)!=sh.xf_code) { xfer_error(107,"payload-crc-mismatch"); return; }
+            if ((sh.xf_crc^UINT32_MAX)!=sh.n_body_crc) { xfer_error(107,"payload-crc-mismatch"); return; }
             unsigned n=sh.n_len-sh.n_pos; if (n>CDC_STREAM_CHUNK) n=CDC_STREAM_CHUNK;
             sh.n_crc=chunk_crc(sh.n_crc,nor_upload_buffer+sh.n_pos,n);
             sh.n_pos+=n; sh.xf_age=0;
             if (sh.n_pos==sh.n_len) {
-                if ((sh.n_crc^UINT32_MAX)!=sh.xf_code) { xfer_error(107,"staged-crc-mismatch"); return; }
-                sh.n_pos=0; sh.n_crc=UINT32_MAX; sh.n_age=0; sh.n_op=N_STAGED; sh.job=N_RECHECK;
+                if ((sh.n_crc^UINT32_MAX)!=sh.n_body_crc) { xfer_error(107,"staged-crc-mismatch"); return; }
+                sh.n_pos=0; sh.n_crc=UINT32_MAX; sh.n_age=0; sh.n_op=N_STAGED;
+                sh.job=sh.n_noconfirm ? N_EXEC : N_RECHECK;
             }
             return;
         }
@@ -940,7 +981,7 @@ static STREAM_CODE void xfer_step(void) {
         r = sh.file_open ? IO(f_close(&sh.file)) : FR_OK; sh.file_open = 0;
         string("ERR "); decimal(sh.xf_code); append(' '); string(sh.xf_phase);
         string(" written="); decimal(sh.xf_written); string(" close="); decimal(r);
-        if (sh.xf_block) string(" RESET_REQUIRED");
+        if (sh.xf_block && !sap1_link()) string(" RESET_REQUIRED");
         string("\r\n"); sh.job = sh.xf_block ? XF_BLOCKED : PROMPT;
     } else if (sh.job == XF_BLOCKED) {
         uint8_t c; /* Binary tails, including valid-looking commands, stay data. */
@@ -1019,20 +1060,20 @@ static void peek_row(void) {
     if (!sh.peek_left) sh.job = PROMPT;
 }
 static void list_start(void) {
-    if (sh.filesystem_result || !nvme_is_ready()) { error("filesystem unavailable", (unsigned)sh.filesystem_result); return; }
+    if (sh.filesystem_result || !blk_is_ready()) { error("filesystem unavailable", (unsigned)sh.filesystem_result); return; }
     FRESULT r = f_opendir(&sh.dir, "0:/");
     if (r) error("opendir", r);
     else { sh.dir_open = 1; sh.job = LIST; }
 }
 static void sector_start(uint64_t lba) {
     if (lba>=blk_sector_count()) { error("LBA out of range",0); return; }
-    if (!nvme_is_ready()) { error("NVMe unavailable", 0); return; }
+    if (!blk_is_ready()) { error("NVMe unavailable", 0); return; }
     int r = blk_read(lba, 1, dump_buffer);
     if (r) { error("read sector", (unsigned)-r); return; }
     string("LBA "); decimal(lba); string("\r\n"); sh.row = 0; sh.job = DUMP;
 }
 static void text_start(const char *arg) {
-    if (sh.filesystem_result || !nvme_is_ready()) { error("filesystem unavailable", (unsigned)sh.filesystem_result); return; }
+    if (sh.filesystem_result || !blk_is_ready()) { error("filesystem unavailable", (unsigned)sh.filesystem_result); return; }
     if (!root_path(arg)) {
         error("root filename required", 0); return;
     }
@@ -1094,6 +1135,7 @@ static void text_start(const char *arg) {
     X(IS_USB_SPEED, "usb_speed") \
     X(IS_FS, "fs") \
     X(IS_HS, "hs") \
+    X(IS_SS, "ss") \
     X(IS_STRAP, "strap") \
     X(IS_EL, "el") \
     X(IS_UPTIME, "uptime_ms") \
@@ -1137,7 +1179,7 @@ static INFO_C int info_read_serial(char out[16]) {
     return 1;
 }
 #endif
-#ifndef PAYLOAD_NO_NVME
+#if !defined(PAYLOAD_NO_NVME) && !defined(PAYLOAD_STORAGE_SD)
 static int boot_ctrl_str(char *dest,unsigned off,unsigned len) {
 #ifdef NVME_HOST_TEST
     (void)dest; (void)off; (void)len; return 0;
@@ -1171,20 +1213,30 @@ void shell_boot_info(int fs_result) {
         d->strap=pdr; d->known|=1u<<4;
     }
 #ifndef PAYLOAD_NO_NVME
-    d->nvme=!!nvme_is_ready(); d->known|=1u<<14;
+    d->nvme=!!blk_is_ready(); d->known|=1u<<14;
     if (d->nvme) {
         d->sectors=blk_sector_count(); d->known|=2;
+#ifdef PAYLOAD_STORAGE_SD
+        if (sd_card_info(d->card_model,d->card_serial,d->card_fw))
+            d->known|=(1u<<6)|(1u<<7)|(1u<<8);
+#else
         if (boot_ctrl_str(d->card_model,24,40)) d->known|=1u<<6;
         if (boot_ctrl_str(d->card_serial,4,20)) d->known|=1u<<7;
         if (boot_ctrl_str(d->card_fw,64,8)) d->known|=1u<<8;
+#endif
         const FATFS *fs=fs_result ? NULL : app_volume();
         if (fs && fs->fs_type>=1 && fs->fs_type<=4 && fs->n_fatent>=2) {
-            uint64_t cluster=(uint64_t)fs->csize*NVME_SECTOR;
+            uint64_t cluster=(uint64_t)fs->csize*BLK_SECTOR;
             d->fs_type=fs->fs_type; d->fs_bytes=(fs->n_fatent-2)*cluster;
             d->known|=(1u<<10)|4;
             if(fs->free_clst<=fs->n_fatent-2) {d->fs_free=fs->free_clst*cluster; d->known|=8;}
         }
     }
+#ifdef PAYLOAD_STORAGE_SD
+    else if (sd_diag_summary(d->card_model,d->card_serial,d->card_fw)) {
+        d->known|=(1u<<6)|(1u<<7)|(1u<<8);
+    }
+#endif
 #endif
 #if defined(PAYLOAD_MILESTONE_C) && !defined(USB_HOST_TEST)
     d->sampled_ms=platform_ticks()/PAYLOAD_COUNTER_TICKS_MS; d->known|=1;
@@ -1210,7 +1262,7 @@ static INFO_CODE void info_command(const char *arg) {
         info_key(IS_CARD_STATUS); string(info_str(IS_MOUNT_ERR)); decimal(d->fs_result); info_end();
     } else info_kv(IS_CARD_STATUS,i->card==4 ? IS_MOUNTED : i->card==2 ? IS_UNAVAIL : IS_UNKNOWN);
     if (d->nvme) {
-        info_kvd(IS_CARD_SECTORS,d->sectors); info_kvd(IS_CARD_BYTES,d->sectors*NVME_SECTOR);
+        info_kvd(IS_CARD_SECTORS,d->sectors); info_kvd(IS_CARD_BYTES,d->sectors*BLK_SECTOR);
         info_bytes(IS_CARD_MODEL,d->card_model,40,d->known&(1u<<6));
         info_bytes(IS_CARD_SERIAL,d->card_serial,20,d->known&(1u<<7));
         info_bytes(IS_CARD_FW,d->card_fw,8,d->known&(1u<<8));
@@ -1230,9 +1282,59 @@ static INFO_CODE void info_command(const char *arg) {
 #else
     info_kv(IS_NAND_STATE,IS_DISABLED);
 #endif
-    info_kv(IS_USB_SPEED,(d->known&(1u<<15)) ? (d->usb_speed ? IS_HS : IS_FS) : IS_UNKNOWN);
+    info_kv(IS_USB_SPEED,(d->known&(1u<<15)) ? (d->usb_speed >= 2 ? IS_SS : d->usb_speed ? IS_HS : IS_FS) : IS_UNKNOWN);
     if (d->known&(1u<<16)) info_kvd(IS_EL,probe_boot.current_el>>2); else info_kv(IS_EL,IS_UNKNOWN);
     if (d->known&1) info_kvd(IS_UPTIME,d->sampled_ms); else info_kv(IS_UPTIME,IS_UNKNOWN);
+#ifdef PAYLOAD_STORAGE_SD
+    /* Pure RAM observer (zero MMIO/storage calls): exposes full SDH30 + boot/NF diagnostics. */
+    string("sd_diag=err=");
+    if (sd_diag.error < 0) { append('-'); decimal((uint64_t)(-(int64_t)sd_diag.error)); }
+    else decimal((uint64_t)sd_diag.error);
+    string(" st="); decimal(sd_diag.stage);
+    string(" rca="); hex(sd_diag.rca, 4);
+    string(" ccs="); decimal(sd_diag.ccs);
+    string(" hs="); decimal(sd_diag.high_speed);
+    string(" bw="); decimal(sd_diag.bus_width);
+    string(" khz="); decimal(sd_diag.clock_khz);
+    string(" cmd="); hex(sd_diag.last_cmd, 4);
+    string(" int="); hex(sd_diag.last_int, 8);
+    string(" r1="); hex(sd_diag.last_r1, 8);
+    string(" adma="); hex(sd_diag.adma_err, 2);
+    string("\r\nsd_regs=pre_hc2="); hex(sd_diag.pre_hc2, 8);
+    string(" pre_v114="); hex(sd_diag.pre_v114, 8);
+    string(" pre_prs="); hex(sd_diag.pre_present, 8);
+    string(" post_prs="); hex(sd_diag.post_present, 8);
+    string(" clk="); hex(sd_diag.post_clk, 8);
+    string(" pwr="); hex(sd_diag.post_pwr, 8);
+    string(" caps0="); hex(sd_diag.caps0, 8);
+    string("\r\nboot_diag=probe="); decimal(d->probe);
+    string(" mnt="); decimal(i->mount);
+    string(" mnt_rsn="); decimal(i->mount_reason);
+    string(" fs=");
+    if (d->fs_result < 0) { append('-'); decimal((uint64_t)(-(int64_t)d->fs_result)); }
+    else decimal((uint64_t)d->fs_result);
+    string(" blk_rdy="); decimal(d->nvme);
+#ifndef PAYLOAD_NO_NAND
+    string(" nf_st="); decimal(nf_diag.state);
+    string(" nf_rsn="); decimal(nf_diag.reason);
+    string(" nf_stg="); decimal(nf_diag.stage);
+#endif
+#ifdef PAYLOAD_MODEL_Z5II
+    string("\r\nusb_diag=row="); decimal(usb_diag.row);
+    string(" fail="); decimal(usb_diag.failure);
+    string(" pp="); decimal(usb_diag.portparam);
+    string(" wait="); decimal(usb_diag.wait_samples);
+    string(" spd="); decimal(usb_diag.speed);
+    string(" st="); decimal(usb_diag.state);
+    string(" conn="); decimal(usb_diag.connects);
+    string(" rst="); decimal(usb_diag.resets);
+    string(" ev="); decimal(usb_diag.events);
+    string(" cfg="); decimal(usb_diag.configured_count);
+    string(" reg="); hex((uint32_t)usb_diag.last_register, 8);
+    string(" val="); hex(usb_diag.last_value, 8);
+#endif
+    string("\r\n");
+#endif
     string("samples=boot\r\n");
 }
 #ifndef PAYLOAD_NO_NAND
@@ -1320,7 +1422,7 @@ static PATCH_UI int patch_command(const char *cmd, char *arg) {
             error("use patch FILE [--check [--full]]", 100);
             return 1;
         }
-        if (sh.filesystem_result || !nvme_is_ready()) {
+        if (sh.filesystem_result || !blk_is_ready()) {
             error("card unavailable", FR_NOT_READY);
             return 1;
         }
@@ -1363,7 +1465,11 @@ static void ver_command(const char *arg) {
         string(" SPSel="); decimal(probe_boot.spsel);
         string(" DAIF=0x"); hex(probe_boot.daif, 4);
 #ifdef PAYLOAD_MILESTONE_C
+#if defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
+        string("\r\nscratch=0x0000000840220000 (0x1000 bytes; no address policy)\r\n");
+#else
         string("\r\nscratch=0x0000000800220000 (0x1000 bytes; no address policy)\r\n");
+#endif
 #else
         string("\r\nscratch=0x0000000840220000 (0x1000 bytes)\r\n");
 #endif
@@ -1419,7 +1525,7 @@ static void command(void) {
         struct client_request request;
         if (client_parse(cmd,&request)!=CLIENT_VALID) { error("usage",100); return; }
         sh.job=PATCH_JOB;
-        client_execute(&request,!sh.filesystem_result && nvme_is_ready(),sh.skip_lf);
+        client_execute(&request,!sh.filesystem_result && blk_is_ready(),sh.skip_lf);
         if (!client_card_active() && !patch_job_active()) sh.job=PROMPT;
         return;
     }
@@ -1441,13 +1547,13 @@ static void command(void) {
     }
     if (same(cmd,"nand")) {
         unsigned idle=sh.job==IDLE && !sh.file_open && !sh.dir_open && !sh.n_op;
-        if (nand_write_command(arg,idle,!sh.filesystem_result && nvme_is_ready(),sh.skip_lf)) {
+        if (nand_write_command(arg,idle,!sh.filesystem_result && blk_is_ready(),sh.skip_lf)) {
             sh.job=NAND_WRITE_JOB;return;
         }
-        if (nand_ftl_command(arg,idle,!sh.filesystem_result && nvme_is_ready(),sh.skip_lf)) {
+        if (nand_ftl_command(arg,idle,!sh.filesystem_result && blk_is_ready(),sh.skip_lf)) {
             sh.job=nand_active() ? NAND_JOB : NAND_FTL_JOB;return;
         }
-        unsigned result=nand_command(arg,idle,!sh.filesystem_result && nvme_is_ready());
+        unsigned result=nand_command(arg,idle,!sh.filesystem_result && blk_is_ready());
         if (nand_active()) sh.job=NAND_JOB;
         else error("NAND busy/quarantined",result);
         return;
@@ -1769,13 +1875,18 @@ void shell_dev_detach(void) {
     else { sh.dev_running=0; sh.job=IDLE; }
 }
 
-static int file_ready(void) { return !sh.filesystem_result && nvme_is_ready(); }
+static int file_ready(void) { return !sh.filesystem_result && blk_is_ready(); }
 
 PATCH_UI unsigned shell_dev_start(const struct dev_request *r) {
     unsigned op=r->op;
     const uint32_t *v=r->word;
     if ((sh.job!=IDLE && sh.job!=PROMPT) || sh.file_open || sh.dir_open || sh.n_op) return SAP1_BUSY;
     if (r->name && !root_path(r->name)) return SAP1_BAD_ARGS;
+    if (op==SAP1_OP_MEM_READ || op==SAP1_OP_MEM_WRITE) {
+        int write=op==SAP1_OP_MEM_WRITE;
+        if (probe_check(r->lba,write ? 4u : v[0],write)) return SAP1_BAD_ARGS;
+        if (!probe_ready) return SAP1_UNAVAILABLE;
+    }
     if (op==SAP1_OP_CARD_PUSH) {
         if (v[0]>SHELL_XFER_MAX) return SAP1_BAD_ARGS;
         if (cdc_rx_blocked()) return SAP1_UNAVAILABLE;
@@ -1784,6 +1895,21 @@ PATCH_UI unsigned shell_dev_start(const struct dev_request *r) {
 #ifndef PAYLOAD_NO_NOR
     if ((op==SAP1_OP_NOR_READ || op==SAP1_OP_NOR_HASH || op==SAP1_OP_NOR_PULL || op==SAP1_OP_NOR_DUMP) &&
         !nor_observation_span(op,v[0],v[1])) return SAP1_BAD_ARGS;
+#ifndef PAYLOAD_NOR_READONLY
+    if (op==SAP1_OP_NOR_ERASE) {
+        if (v[0]>=NOR_BOUND/NOR_UNIT) return SAP1_BAD_ARGS;
+    } else if (op==SAP1_OP_NOR_PROGRAM || op==SAP1_OP_NOR_WRITE_INLINE) {
+        if (!r->data || !v[1] || v[1]>NOR_SHELL_DATA_MAX || ((v[0]|v[1])&3u) ||
+            !nor_span(v[0],v[1]) || v[0]/NOR_UNIT!=(v[0]+v[1]-1)/NOR_UNIT) return SAP1_BAD_ARGS;
+    } else if (op==SAP1_OP_NOR_PUSH || op==SAP1_OP_NOR_WRITE_STREAM) {
+        if (!nor_span(v[0],v[1]) || v[1]>NOR_UNIT || ((v[0]|v[1])&3u) ||
+            v[0]/NOR_UNIT!=(v[0]+v[1]-1)/NOR_UNIT ||
+            (op==SAP1_OP_NOR_PUSH && ((v[0]&(NOR_UNIT-1)) || v[1]!=NOR_UNIT)))
+            return SAP1_BAD_ARGS;
+        if (cdc_rx_blocked()) return SAP1_UNAVAILABLE;
+        if (cdc_rx_pending()) { sap1_fault(); return SAP1_BAD_ARGS; }
+    }
+#endif
 #endif
 #ifndef PAYLOAD_NO_NAND
     if (op>=SAP1_OP_NF_INIT && op<=SAP1_OP_NAND_PATCH_APPLY &&
@@ -1810,9 +1936,9 @@ PATCH_UI unsigned shell_dev_start(const struct dev_request *r) {
     if (op==SAP1_OP_POWEROFF) {
         if (!probe_ready || probe_fault.active || probe_context_ready())
             return SAP1_UNAVAILABLE;
-        if (cdc_lease_diag.held_mask || cdc_lease_diag.quarantine_mask || !nvme_dma_retired())
+        if (cdc_lease_diag.held_mask || cdc_lease_diag.quarantine_mask || !blk_dma_retired())
             return SAP1_BUSY;
-        if (blk_sync()!=NVME_OK || !nvme_dma_retired()) return SAP1_ENGINE_ERROR;
+        if (blk_sync()!=BLK_OK || !blk_dma_retired()) return SAP1_ENGINE_ERROR;
         string("SHUTDOWN stock=loader-gpio\r\n");
         return SAP1_OK;
     }
@@ -1823,6 +1949,21 @@ PATCH_UI unsigned shell_dev_start(const struct dev_request *r) {
     whiteboard_begin(op,sh.generation);
     unsigned reason=0;
     switch(op) {
+    case SAP1_OP_MEM_READ:
+        sh.peek_address=r->lba; sh.peek_left=v[0]; sh.job=PEEK;
+        break;
+    case SAP1_OP_MEM_WRITE: {
+        int pr=probe_write32(r->lba,v[0]);
+        if (pr) { probe_error(pr,"write; outcome unknown"); break; }
+        uint32_t rb=0;
+        pr=probe_read32(r->lba,&rb);
+        if (pr) { probe_error(pr,"readback after write"); break; }
+        string(rb==v[0] ? "OK " : "ERR readback mismatch ");
+        string("0x"); hex(r->lba,16); string(" wrote=0x"); hex(v[0],8);
+        string(" read=0x"); hex(rb,8); string("\r\n");
+        sh.job=PROMPT;
+        break;
+    }
     case SAP1_OP_CARD_LIST: list_start(); break;
     case SAP1_OP_CARD_ACTIVATE: reason=client_card_activate(r->name); break;
     case SAP1_OP_CARD_READ: text_start(r->name); break;
@@ -1847,6 +1988,50 @@ PATCH_UI unsigned shell_dev_start(const struct dev_request *r) {
         nor_observe(op,v[0],v[1],r->name); break;
 #ifdef PAYLOAD_NOR_RW265
     case SAP1_OP_NOR_SFDP: nor_sfdp_command(v[0]==0 ? "ddr" : v[0]==1 ? "sdr3" : "sdr4"); break;
+#endif
+#ifndef PAYLOAD_NOR_READONLY
+    case SAP1_OP_NOR_PROGRAM: case SAP1_OP_NOR_ERASE: case SAP1_OP_NOR_WRITE_INLINE:
+    case SAP1_OP_NOR_PUSH: case SAP1_OP_NOR_WRITE_STREAM: {
+        int noconfirm=(r->flags & SAP1_DEV_FLAG_NOCONFIRM)!=0;
+        sh.n_op=0; sh.n_age=0; sh.n_noconfirm=(uint8_t)noconfirm;
+        if (op==SAP1_OP_NOR_ERASE) {
+            sh.n_off=v[0]*NOR_UNIT; sh.n_len=NOR_UNIT; sh.n_hash=v[1]; sh.n_op=N_ERASE;
+        } else if (op==SAP1_OP_NOR_PROGRAM || op==SAP1_OP_NOR_WRITE_INLINE) {
+            sh.n_off=v[0]; sh.n_len=v[1]; sh.n_hash=v[2];
+            memcpy(sh.n_data,r->data,v[1]);
+            sh.n_op=op==SAP1_OP_NOR_WRITE_INLINE ? N_WRITE : N_PROGRAM;
+        } else {
+            sh.n_off=v[0]; sh.n_len=v[1]; sh.n_hash=v[2]; sh.n_body_crc=v[3];
+            sh.xf_total=sh.xf_left=sh.xf_written=0;
+            sh.n_op=N_UPLOAD;
+            whiteboard_writer()->job.activity=WB_TRANSFER;
+        }
+        if (noconfirm) {
+            unsigned unit=sh.n_off/NOR_UNIT;
+            if (nor_confirm_required(unit)) {
+                sh.n_op=0; nor_noconfirm_refused(unit);
+                break;
+            }
+            if (sh.n_op==N_UPLOAD) {
+                if (cdc_rx_pending()) { dev_error(101); shell_dev_detach(); sap1_fault(); return SAP1_BAD_ARGS; }
+                sh.xf_mode=NOR_RECEIVE; sh.xf_total=sh.xf_left=sh.n_len;
+                sh.xf_used=sh.xf_written=sh.xf_age=sh.xf_block=sh.n_pos=0;
+                sh.xf_crc=sh.n_crc=UINT32_MAX;
+                cdc_rx_begin(sh.xf_total);
+                sh.xf_wire=1; sh.job=XF_RECV;
+                break;
+            }
+            if (sh.n_op==N_WRITE) {
+                string("NOR write erases WHOLE unit "); decimal(unit);
+                string("; bytes outside range become FF\r\n");
+            }
+            sh.job=N_EXEC;
+            break;
+        }
+        sh.n_pos=0; sh.n_crc=UINT32_MAX;
+        sh.job=N_AUTH;
+        break;
+    }
 #endif
 #endif
 #ifndef PAYLOAD_NO_NAND
@@ -1883,7 +2068,7 @@ PATCH_UI unsigned shell_dev_start(const struct dev_request *r) {
     default: dev_error(100); break;
     }
     if (reason) dev_error((int)reason);
-    if (sh.dev_stream || op==SAP1_OP_NAND_DUMP) whiteboard_writer()->job.activity=WB_TRANSFER;
+    if (!reason && (sh.dev_stream || op==SAP1_OP_NAND_DUMP)) whiteboard_writer()->job.activity=WB_TRANSFER;
     if (sh.job==PROMPT || sh.job==IDLE) dev_finish(sh.dev_failed ? WB_ERROR : WB_SUCCESS);
     return SAP1_ASYNC;
 }
@@ -1901,7 +2086,8 @@ PATCH_UI void shell_dev_step(void) {
     if (sh.out_length && sap1_link()==SAP1_LINK_OPEN && sap1_request() && sh.generation==cdc_generation())
         for (unsigned i=0;i<sh.out_length && i<SAP1_TEXT_MAX;++i) sap1_putc(row[i]);
     sh.out_length=sh.out_offset=0;
-    if (op==SAP1_OP_CARD_PUSH || op==SAP1_OP_CARD_PULL || op==SAP1_OP_CARD_HASH || op==SAP1_OP_NOR_PULL) {
+    if (op==SAP1_OP_CARD_PUSH || op==SAP1_OP_CARD_PULL || op==SAP1_OP_CARD_HASH ||
+        op==SAP1_OP_NOR_PULL || ((op==SAP1_OP_NOR_PUSH || op==SAP1_OP_NOR_WRITE_STREAM) && sh.xf_wire)) {
         struct patch_whiteboard *j=&whiteboard_writer()->job;
         j->step_total=sh.xf_total; j->step_done=sh.xf_total-sh.xf_left;
     }
@@ -1932,8 +2118,9 @@ int shell_dev_stream(struct sap1_stream *d) {
     if (sh.dev_stream && (op==SAP1_OP_NAND_PULL || op==SAP1_OP_NAND_LPULL))
         return nand_stream_description(op,d);
 #endif
-    if (!sh.xf_wire || (op!=SAP1_OP_CARD_PUSH && op!=SAP1_OP_CARD_PULL && op!=SAP1_OP_NOR_PULL)) return 0;
-    *d=(struct sap1_stream){.dir=op==SAP1_OP_CARD_PUSH ? SAP1_DIR_H2D : SAP1_DIR_D2H,
+    int h2d=op==SAP1_OP_CARD_PUSH || op==SAP1_OP_NOR_PUSH || op==SAP1_OP_NOR_WRITE_STREAM;
+    if (!sh.xf_wire || (!h2d && op!=SAP1_OP_CARD_PULL && op!=SAP1_OP_NOR_PULL)) return 0;
+    *d=(struct sap1_stream){.dir=h2d ? SAP1_DIR_H2D : SAP1_DIR_D2H,
         .format=SAP1_FMT_RAW,.bytes=sh.xf_total,.requested=sh.xf_total};
     return 1;
 }
@@ -1944,11 +2131,12 @@ PATCH_UI void shell_dev_end(struct sap1_end *e) {
     if (op==SAP1_OP_NAND_PULL || op==SAP1_OP_NAND_LPULL) { nand_stream_result(e); return; }
 #endif
     if (op==SAP1_OP_NOR_HASH) { e->extent=sh.n_pos; e->crc=~sh.n_crc; return; }
+    int h2d=op==SAP1_OP_CARD_PUSH || op==SAP1_OP_NOR_PUSH || op==SAP1_OP_NOR_WRITE_STREAM;
     e->bytes=sh.xf_total-sh.xf_left;
-    e->extent=op==SAP1_OP_CARD_PUSH ? sh.xf_written : (uint32_t)e->bytes;
+    e->extent=h2d ? sh.xf_written : (uint32_t)e->bytes;
     e->crc=~sh.xf_crc;
     if (e->bytes==sh.xf_total && !(sh.dev_failed && sh.xf_code==101) &&
-        (op!=SAP1_OP_CARD_PUSH || !cdc_rx_pending())) e->end=SAP1_END_FULL;
+        (!h2d || !cdc_rx_pending())) e->end=SAP1_END_FULL;
 }
 #endif
 

@@ -26,7 +26,15 @@ def main():
     struct.pack_into('<Q', image, header, load)
     image[header + 0x10:header + 0x14] = b'SAPP'
     image[header + 0x24] = 4
-    image[header + 0x25] = e.addr('__sapp_discriminator')
+    disc = e.addr('__sapp_discriminator')
+    image[header + 0x25] = disc
+    if disc == 1:
+        # Z9 BootFW 0x400e0548 computes load_addr + (file_size << 3) before memset
+        # when (file_size & 0xfff) != 0; pad every Z9 SAPP image to 4096 bytes.
+        rem = len(image) % 4096
+        if rem:
+            image.extend(bytes(4096 - rem))
+        assert len(image) % 4096 == 0 and len(image) <= e.addr('__sapp_image_limit')
     a.image.write_bytes(image)
     digest = hashlib.sha256(image).hexdigest()
     a.image.with_suffix(a.image.suffix + '.sha256').write_text(f'{digest}  {a.image.name}\n')

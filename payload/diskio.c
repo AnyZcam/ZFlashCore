@@ -2,7 +2,7 @@
  * translation; all block LBAs are absolute. One drive, 512-byte sectors. */
 #include "ff.h"
 #include "diskio.h"
-#include "nvme_c.h"
+#include "blk_c.h"
 #include <string.h>
 #ifdef USB_SHELL
 #include "shell.h"
@@ -10,18 +10,18 @@
 #include "nand.h"
 #endif
 #endif
-static BYTE bounce[NVME_PAGE] __attribute__((aligned(NVME_PAGE)));
+static BYTE bounce[BLK_PAGE] __attribute__((aligned(BLK_PAGE)));
 static int drive_ready;
 DSTATUS disk_initialize(BYTE pdrv) {
     if (pdrv) return STA_NOINIT;
-    drive_ready = nvme_is_ready() && blk_sector_count() <= UINT32_MAX;
+    drive_ready = blk_is_ready() && blk_sector_count() <= UINT32_MAX;
     return drive_ready ? 0 : STA_NOINIT;
 }
 DSTATUS disk_status(BYTE pdrv) {
 #if defined(USB_SHELL) && !defined(PAYLOAD_NO_NAND)
     if (nand_storage_blocked()) return STA_NOINIT;
 #endif
-    return (!pdrv && drive_ready && nvme_is_ready()) ? 0 : STA_NOINIT;
+    return (!pdrv && drive_ready && blk_is_ready()) ? 0 : STA_NOINIT;
 }
 static DRESULT xfer(int write, BYTE *buf, LBA_t sector, UINT count) {
 #if FF_FS_READONLY
@@ -29,23 +29,23 @@ static DRESULT xfer(int write, BYTE *buf, LBA_t sector, UINT count) {
 #endif
     u64 lba = sector, total = blk_sector_count();
     if (!buf || !count || lba >= total || count > total - lba ||
-        (uintptr_t)buf > UINTPTR_MAX - (u64)count * NVME_SECTOR) return RES_PARERR;
+        (uintptr_t)buf > UINTPTR_MAX - (u64)count * BLK_SECTOR) return RES_PARERR;
 #if !FF_FS_READONLY
-    if (write && lba < NVME_WRITE_FLOOR) return RES_WRPRT;
+    if (write && lba < BLK_WRITE_FLOOR) return RES_WRPRT;
 #ifdef USB_SHELL
     if (write && !shell_storage_writes_allowed()) return RES_WRPRT;
 #endif
 #endif
     while (count) {
-        UINT n = count > NVME_MAX_SECTORS ? NVME_MAX_SECTORS : count;
+        UINT n = count > BLK_MAX_SECTORS ? BLK_MAX_SECTORS : count;
         int r;
-        if ((uintptr_t)buf & (NVME_PAGE - 1u)) {
+        if ((uintptr_t)buf & (BLK_PAGE - 1u)) {
             if (n > 8) n = 8;
 #if !FF_FS_READONLY
-            if (write) { memcpy(bounce, buf, n * NVME_SECTOR); r = blk_write(lba, n, bounce); }
+            if (write) { memcpy(bounce, buf, n * BLK_SECTOR); r = blk_write(lba, n, bounce); }
             else
 #endif
-            { r = blk_read(lba, n, bounce); if (!r) memcpy(buf, bounce, n * NVME_SECTOR); }
+            { r = blk_read(lba, n, bounce); if (!r) memcpy(buf, bounce, n * BLK_SECTOR); }
         } else {
 #if FF_FS_READONLY
             r = blk_read(lba, n, buf);
@@ -54,7 +54,7 @@ static DRESULT xfer(int write, BYTE *buf, LBA_t sector, UINT count) {
 #endif
         }
         if (r) return RES_ERROR;
-        buf += n * NVME_SECTOR; lba += n; count -= n;
+        buf += n * BLK_SECTOR; lba += n; count -= n;
     }
     return RES_OK;
 }
@@ -82,7 +82,7 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buf) {
         LBA_t n = (LBA_t)blk_sector_count(); memcpy(buf, &n, sizeof n); return RES_OK;
     }
     case GET_SECTOR_SIZE: {
-        WORD n = NVME_SECTOR; memcpy(buf, &n, sizeof n); return RES_OK;
+        WORD n = BLK_SECTOR; memcpy(buf, &n, sizeof n); return RES_OK;
     }
     case GET_BLOCK_SIZE: {
         DWORD n = 1; memcpy(buf, &n, sizeof n); return RES_OK;

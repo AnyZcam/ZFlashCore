@@ -1,5 +1,5 @@
 #!/bin/sh
-# Offline native MMIO model, never a device/controller emulator or live test.
+# Offline native MMIO model, never a camera/controller emulator or live test.
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build-usb/tests

@@ -21,12 +21,13 @@ int patch_job_observe_line(const char *line);
 void patch_control_point(void);
 void patch_job_query(unsigned revert,unsigned metadata);
 unsigned patch_job_start_history(void);
+unsigned patch_job_start_history_purge(void);
 void flash_job_query(void);
 #if PAYLOAD_FLASH_SCRATCH_TRIAL
 unsigned patch_job_start_flash(const char *name,unsigned li,uint32_t target_crc,unsigned skip_lf);
 #endif
 #if PAYLOAD_FLASH_FILE
-unsigned patch_job_start_flash_file(unsigned which,const char *name,const char *name2,unsigned skip_lf);
+unsigned patch_job_start_flash_file(unsigned which,const char *name,const char *name2,unsigned force,unsigned skip_lf);
 unsigned patch_job_check_flash_file(unsigned which,const char *name,const char *name2);
 #endif
 void patch_job_discover(void);

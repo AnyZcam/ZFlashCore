@@ -8,13 +8,13 @@ import subprocess
 import tempfile
 import unittest
 
-from test_sappatch import H, package, UNIT
+from test_sappatch import EG, H, package, UNIT
 P = Path(__file__).resolve().parents[1]
 VENDOR = bytes.fromhex("43bf4f5f1278fa6b0a551ceb6fa4ee749dc74bbc8a5ef4fba19b30062184e546")
 
 
 def patch(value=b"!", bad_live=False):
-    p = bytearray(package(bytes([255])*UNIT, [(12,value)], pkg=VENDOR))
+    p = bytearray(package(bytes([255])*UNIT, [(12,value)], region=EG, pkg=VENDOR))
     if bad_live:
         p[H.size+24] ^= 1
         p[224:256] = hashlib.sha256(p[H.size:]).digest()
@@ -32,7 +32,7 @@ class CardOperations:
                         "client_whiteboard.c","client_shell.c","client_card.c","client_update.c","client_protocol.c","client_dispatch.c",
                         "sappatch.c","patch_bundle.c","patch_job.c","patch_regions.c","crc32.c","sha256.c",
                         "diskio.c","fatfs/ff.c","fatfs/ffunicode.c",
-                        "-Wl,--wrap=f_open,--wrap=f_read,--wrap=f_rename,--wrap=shell_storage_writes_allowed"]
+                        "-Wl,--wrap=f_open,--wrap=f_read,--wrap=f_rename,--wrap=shell_storage_writes_allowed,--wrap=patch_find_region"]
         compiler.extend(getattr(cls,"extra_flags",("-DPAYLOAD_TEXT_SHELL=1",)))
         subprocess.run(compiler+["-o",str(lib)],cwd=P,check=True)
         cls.d=C.CDLL(str(lib)); cls.d.fixture_request.restype=C.c_char_p
@@ -41,14 +41,14 @@ class CardOperations:
                                                          "-DPAYLOAD_NISI_QUALIFIED=1"))
         subprocess.run(compiler+["-DPAYLOAD_MILESTONE_N",*mutation_profile,"history_mixed.c","nand_history.c",
                        "client_flash_file.c","client_flash_seq.c",
-                       "-Wl,--wrap=patch_find_region","-o",str(qualified)],cwd=P,check=True)
+                       "-o",str(qualified)],cwd=P,check=True)
         cls.qualified=C.CDLL(str(qualified))
         cls.qualified.fixture_request.restype=C.c_char_p
         if getattr(cls,"test_readonly_journal",False):
             readonly=Path(cls.tmp.name)/"readonly-n.so"
             subprocess.run(compiler+["-DPAYLOAD_MILESTONE_N","history_mixed.c","nand_history.c",
                            "client_flash_file.c","client_flash_seq.c",
-                           "-Wl,--wrap=patch_find_region","-o",str(readonly)],cwd=P,check=True)
+                           "-o",str(readonly)],cwd=P,check=True)
             cls.readonly=C.CDLL(str(readonly))
             cls.readonly.fixture_request.restype=C.c_void_p
 
@@ -237,7 +237,7 @@ class CardOperations:
         self.d=self.qualified
         self.d.fixture_targets_reset()
         self.mount()
-        data=package(b"\xff"*UNIT, [(0,b"V"*UNIT)], pkg=VENDOR)
+        data=package(b"\xff"*UNIT, [(0,b"V"*UNIT)], region=EG, pkg=VENDOR)
         self.d.fixture_put(b"0:/LONG.SPT",data,len(data))
         out=self.send(b"patch --apply LONG.SPT\r\npatch --status\r\npatch --status\r\n")
         self.assertGreaterEqual(out.count("STATUS operation=plugin"),2)

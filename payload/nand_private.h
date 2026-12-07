@@ -1,5 +1,5 @@
-#ifndef ZFLASH_NAND_PRIVATE_H
-#define ZFLASH_NAND_PRIVATE_H
+#ifndef Z6III_NAND_PRIVATE_H
+#define Z6III_NAND_PRIVATE_H
 #include "nand.h"
 #include "ff.h"
 #ifdef PAYLOAD_MILESTONE_N

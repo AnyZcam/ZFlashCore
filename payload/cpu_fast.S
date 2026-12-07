@@ -17,7 +17,7 @@ crc32_accel_update:
     b.lo 7f
     /* Aligned bulk: 64 bytes per branch. With the I-cache off every
      * instruction is a bus fetch, so the per-word loop below (5 fetches
-     * per 8 bytes) capped CRC at ~9.5 MB/s on M1; this is 15 per 64. */
+     * per 8 bytes) capped CRC at ~9.5 MB/s on ZR/Z8; this is 15 per 64. */
 6:  ldp x3, x4, [x1]
     ldp x5, x6, [x1, #16]
     crc32x w0, w0, x3
@@ -108,7 +108,7 @@ nand_copy_crc2:
 .size nand_copy_crc2, .-nand_copy_crc2
 
 #if defined(PAYLOAD_MILESTONE_C) && !defined(PAYLOAD_NO_ICACHE_WINDOW)
-/* Scoped instruction-cache window (contract in icache.h). M1 only: their
+/* Scoped instruction-cache window (contract in icache.h). ZR/Z8 only: their
  * bring-up keeps M=C=I=0 and every counted wait is sized for that rate, so
  * instruction caching is switched on around a hot kernel and switched off
  * again before anything is serviced or waited on.
@@ -419,7 +419,7 @@ sha256_blocks_aarch64:
 
 #include "model_profile.h"
 #if SAPP_ZR_POWEROFF
-/* M1 loader F+0x9360c..0x93630. GPIO writes use mask in
+/* ZR and Z8 loaders F+0x9360c..0x93630. GPIO writes use mask in
  * bits 31:16. AP22.0 must go low before we release AP3.11. */
 .section .text.zr_loader_power_exit,"ax"
 .balign 4

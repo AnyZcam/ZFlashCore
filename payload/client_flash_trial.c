@@ -9,6 +9,7 @@
 #include <string.h>
 
 /* The build fixes both ZR C1.11 trial destinations. */
+/* NOTE: FLASH_SCRATCH_UNIT (u885) lies inside ZR's protected tail (u800..u1023) after widening; retarget before future live use. */
 _Static_assert(NOR_UNIT==FLASH_GROUP_BYTES && NAND_FTL_LPAGE_BYTES==FLASH_LPAGE,"ZR scratch geometry");
 static int erase_group(void *ctx,uint32_t group) {
     (void)ctx;

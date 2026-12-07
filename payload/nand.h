@@ -1,11 +1,24 @@
-#ifndef ZFLASH_NAND_H
-#define ZFLASH_NAND_H
+#ifndef Z6III_NAND_H
+#define Z6III_NAND_H
 #include <stddef.h>
 #include <stdint.h>
 #include "scout_abi.h"
 #include "model_profile.h"
-#include "build_version.h"
-#define NAND_BUILD_ID SAPP_BUILD_PRODUCT " " SAPP_BUILD_VERSION
+#if defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z8)
+#define NAND_BUILD_ID "rev43 usb-shell Z8-milestone-N 2026-11-13"
+#elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z6III)
+#define NAND_BUILD_ID "rev43 usb-shell Z6III-milestone-N 2026-11-13"
+#elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_ZF)
+#define NAND_BUILD_ID "rev43 usb-shell Zf-milestone-N 2026-12-05"
+#elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z5II)
+#define NAND_BUILD_ID "rev43 usb-shell Z5II-milestone-N 2026-12-05"
+#elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z9)
+#define NAND_BUILD_ID "rev43 usb-shell Z9-milestone-N 2026-12-06"
+#elif defined(PAYLOAD_MILESTONE_N)
+#define NAND_BUILD_ID "rev43 usb-shell ZR-milestone-N 2026-11-13"
+#else
+#define NAND_BUILD_ID "rev43 usb-shell nor-stream 2026-11-11"
+#endif
 /* Milestone N retains the high NF arena on both models: the stock adapter
  * accepts CPU 0x840250040 -> NF 0x80250040 and rejects the low 0x800... band.
  * All CPU-only shadow, metadata, hash, text and write staging retain the same

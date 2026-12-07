@@ -18,8 +18,8 @@
 #else
 #define SAPP_ZR_POWEROFF 0
 #endif
-/* Device builds default both write gates off. The ZR milestone-N NOR trial
- * enables NAND history. NISI target writes require separate qualification. */
+/* Camera builds default both write gates off. The ZR and Z8 milestone-N NOR
+ * trials enable NAND history. NISI target writes require separate qualification. */
 #ifndef PAYLOAD_NAND_HISTORY_QUALIFIED
 #define PAYLOAD_NAND_HISTORY_QUALIFIED 0
 #endif
@@ -35,9 +35,9 @@
 #ifndef PAYLOAD_FLASH_SCRATCH_TRIAL
 #define PAYLOAD_FLASH_SCRATCH_TRIAL 0
 #endif
-/* Compile the read-only component source planner for ZR milestone N. */
+/* Compile the component flash planner/executor for ZR, Z8, Z6III, Zf, Z5II, and Z9 milestone N. */
 #ifndef PAYLOAD_FLASH_FILE
-#if defined(PAYLOAD_MODEL_ZR) && defined(PAYLOAD_MILESTONE_N)
+#if (defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)) && defined(PAYLOAD_MILESTONE_N)
 #define PAYLOAD_FLASH_FILE 1
 #else
 #define PAYLOAD_FLASH_FILE 0
@@ -47,8 +47,8 @@
 #error The flash sequence trial has scratch destinations only on ZR milestone N
 #endif
 /* Shared by assembly and the preprocessed milestone linker script.
- * Milestone C explicitly selects the shared CDC/card application. */
-#if (defined(PAYLOAD_MODEL_ZR)) > 1
+ * ZR/Z8 milestone C explicitly selects the shared CDC/card application. */
+#if (defined(PAYLOAD_MODEL_ZR) + defined(PAYLOAD_MODEL_Z8) + defined(PAYLOAD_MODEL_Z6III) + defined(PAYLOAD_MODEL_ZF) + defined(PAYLOAD_MODEL_Z5II) + defined(PAYLOAD_MODEL_Z9)) > 1
 #error Select one payload model
 #endif
 #ifdef PAYLOAD_MODEL_ZR
@@ -67,26 +67,106 @@
 #define GROUP_EXTRA_ITERS  765000u
 /* Rounded up from 2.36 iterations/us; approximate spin work, not a clock. */
 #define PLATFORM_DELAY_ITERS_PER_US 3u
+#elif defined(PAYLOAD_MODEL_Z8)
+#define PAYLOAD_MODEL_NAME "Z8"
+#define PAYLOAD_NOR_RW265 1
+#define MODEL_NOR_SERIAL_OFF 0x06300000u
+#define PAYLOAD_COUNTER_TICKS_MS 24000u
+/* User reports A, B.5 and C passed live at this high-map SAPP destination. */
+#define PAYLOAD_LOAD_ADDRESS 0x840200000
+#define PAYLOAD_SAPP_DISCRIMINATOR 0x02
+/* User-reported Z8 A cadence matches the retuned ZR class. Preserve its loop
+ * budgets; exact Z8 throughput and USB delay timing remain unmeasured. */
+#define DOT_ON_ITERS       590000u
+#define PULSE_OFF_ITERS    415000u
+#define LONG_ON_ITERS     2360000u
+#define GROUP_EXTRA_ITERS  765000u
+#define PLATFORM_DELAY_ITERS_PER_US 3u
+#elif defined(PAYLOAD_MODEL_ZF)
+#define PAYLOAD_MODEL_NAME "Zf"
+#define PAYLOAD_STORAGE_SD 1
+#define PAYLOAD_NOR_RW265 1
+#define MODEL_NOR_SERIAL_OFF 0x06300000u
+#define PAYLOAD_COUNTER_TICKS_MS 24000u
+#define PAYLOAD_LOAD_ADDRESS 0x840200000
+#define PAYLOAD_SAPP_DISCRIMINATOR 0x03
+#define DOT_ON_ITERS       590000u
+#define PULSE_OFF_ITERS    415000u
+#define LONG_ON_ITERS     2360000u
+#define GROUP_EXTRA_ITERS  765000u
+#define PLATFORM_DELAY_ITERS_PER_US 3u
+#elif defined(PAYLOAD_MODEL_Z5II)
+#define PAYLOAD_MODEL_NAME "Z5II"
+#define PAYLOAD_STORAGE_SD 1
+#define PAYLOAD_NOR_RW265 1
+#define MODEL_NOR_SERIAL_OFF 0x06300000u
+#define PAYLOAD_COUNTER_TICKS_MS 24000u
+#define PAYLOAD_LOAD_ADDRESS 0x840200000
+#define PAYLOAD_SAPP_DISCRIMINATOR 0x07
+#define DOT_ON_ITERS       590000u
+#define PULSE_OFF_ITERS    415000u
+#define LONG_ON_ITERS     2360000u
+#define GROUP_EXTRA_ITERS  765000u
+#define PLATFORM_DELAY_ITERS_PER_US 3u
+#elif defined(PAYLOAD_MODEL_Z9)
+#define PAYLOAD_MODEL_NAME "Z9"
+#define PAYLOAD_USB_SS 1
+#define PAYLOAD_NOR_RW265 1
+#define MODEL_NOR_SERIAL_OFF 0x06300000u
+#define PAYLOAD_COUNTER_TICKS_MS 24000u
+#define PAYLOAD_LOAD_ADDRESS 0x840200000
+#define PAYLOAD_SAPP_DISCRIMINATOR 0x01
+#define DOT_ON_ITERS       590000u
+#define PULSE_OFF_ITERS    415000u
+#define LONG_ON_ITERS     2360000u
+#define GROUP_EXTRA_ITERS  765000u
+#define PLATFORM_DELAY_ITERS_PER_US 3u
 #else
-#error Select a configured payload model profile (see model_profile.h)
+/* Preserve the rev43 default, including its C-entry stack address. */
+#define PAYLOAD_MODEL_NAME "Z6III"
+#ifdef PAYLOAD_MODEL_Z6III
+#define PAYLOAD_NOR_RW265 1
 #endif
-#if !defined(PAYLOAD_NO_NOR) && defined(PAYLOAD_MODEL_ZR)
+#define MODEL_NOR_SERIAL_OFF 0x06300000u
+#define PAYLOAD_LOAD_ADDRESS 0x840200000
+#define PAYLOAD_SAPP_DISCRIMINATOR 0x04
+#if defined(PAYLOAD_MILESTONE_C) || defined(PAYLOAD_MILESTONE_N)
+/* Z6III Milestone N uses the uncached A53 bring-up (M=C=I=0) and stock 24 MHz
+ * counter enable, matching ZR/Z8 cadence and spin-wait budgets. */
+#define PAYLOAD_COUNTER_TICKS_MS 24000u
+#define DOT_ON_ITERS       590000u
+#define PULSE_OFF_ITERS    415000u
+#define LONG_ON_ITERS     2360000u
+#define GROUP_EXTRA_ITERS  765000u
+#define PLATFORM_DELAY_ITERS_PER_US 3u
+#else
+#define PLATFORM_DELAY_ITERS_PER_US 1000u
+#endif
+#endif
+#if !defined(PAYLOAD_NO_NOR) && (defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9))
 #define PAYLOAD_SAPPATCH 1
 #endif
 #ifndef PAYLOAD_USB_WCID
 #define PAYLOAD_USB_WCID 0
 #endif
+#ifndef PAYLOAD_USB_SS
+#define PAYLOAD_USB_SS 0
+#endif
 #if PAYLOAD_USB_WCID && !(defined(USB_SHELL) && defined(PAYLOAD_SAPPATCH))
 #error WCID requires the application EP0 status observer
 #endif
-/* Both loaders write 0x016e3600 to 0d140020. Keep C's checked 24MHz model.
- * Milestone C2 enables NOR erase/program (per-profile unit size). */
+/* All loaders write 0x016e3600 to 0d140020. Keep C's checked 24MHz model.
+ * ZR/Z8 C2 and ZR/Z8/Z6III N enable NOR erase/program (per-profile unit size). */
 #if defined(PAYLOAD_MILESTONE_N) && !defined(PAYLOAD_MILESTONE_C)
 #define PAYLOAD_MILESTONE_C 1
 #endif
 #ifdef PAYLOAD_MILESTONE_C
-#if !defined(PAYLOAD_MODEL_ZR)
-#error Milestone C requires a configured target model
+#if !defined(PAYLOAD_MODEL_ZR) && !defined(PAYLOAD_MODEL_Z8) && \
+    !(defined(PAYLOAD_MODEL_Z6III) && defined(PAYLOAD_MILESTONE_N)) && \
+    !(defined(PAYLOAD_MODEL_ZF) && defined(PAYLOAD_MILESTONE_N)) && \
+    !(defined(PAYLOAD_MODEL_Z5II) && defined(PAYLOAD_MILESTONE_N)) && \
+    !(defined(PAYLOAD_MODEL_Z9) && defined(PAYLOAD_MILESTONE_N))
+#error Milestone C requires ZR, Z8, Z6III Milestone N, Zf Milestone N, Z5II Milestone N, or Z9 Milestone N
 #endif
 #ifndef PAYLOAD_MILESTONE_N
 #define PAYLOAD_NO_NAND 1
@@ -99,7 +179,7 @@
 #ifdef PAYLOAD_COUNTER_TICKS_US
 #define PAYLOAD_COUNTER_TICKS_MS (PAYLOAD_COUNTER_TICKS_US * 1000u)
 #else
-#define PAYLOAD_COUNTER_TICKS_MS 24000u
+#define PAYLOAD_COUNTER_TICKS_MS 25166u /* Z6III CNTFRQ_VAL = 25165824 Hz */
 #endif
 #endif
 #define PAYLOAD_C_STACK_TOP (PAYLOAD_LOAD_ADDRESS + 0x14000)

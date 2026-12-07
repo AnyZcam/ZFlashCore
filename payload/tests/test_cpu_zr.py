@@ -112,12 +112,12 @@ def secondary(slot_bytes, mpidr, el, sctlr):
     return bytes(uc.mem_read(slots, 256)), writes
 
 
-def stock_trace(eg, core):
+def stock_trace(eg, core, base_va=0x4015fda0):
     """Stock's 0x4016071c(core, entry), with only status acknowledgement supplied."""
     uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     pc = 0x4016071c
     uc.mem_map(pc & ~4095, 4096)
-    off = pc - 0x4015fda0
+    off = pc - base_va
     uc.mem_write(pc, eg[off:off + 0x5c])
     uc.mem_map(0x0821f000, 4096)
     uc.mem_map(0x0d154000, 4096)
@@ -276,10 +276,21 @@ expected_writes = {n: [(magic_addr, 4, magic), (vec + (n - 1) * 8, 8, entry), (r
                    for n in (1, 2, 3)}
 if args.eg is not None:
     eg = args.eg.read_bytes()
-    assert hashlib.sha256(eg).hexdigest() == "15a5387f5583a81cf09c2e410b5a6e5a805ed586b00dd7271765714afc170492"
+    eg_sha = hashlib.sha256(eg).hexdigest()
+    eg_bases = {
+        "15a5387f5583a81cf09c2e410b5a6e5a805ed586b00dd7271765714afc170492": 0x4015fda0,  # ZR C1.11 EG (+0x260 hdr)
+        "f85e0138e2f5e660ece8560de62e0d12cb795e0e14983e50f20b61dce906c46c": 0x40160000,  # Z8 C3.11 EG (raw)
+        "736ceaacdd63dc233e51d68beb85378242788e2467773e762b038b2f41c47fda": 0x40160000,  # Z6III C2.00 EG (raw)
+        "d78e4d0358f550d9f3a3a9da3a8beee314a3b90de8bcc13117e029f7821cf252": 0x40160000,  # Z6III C2.01 EG (raw)
+        "0b53631396314e17e5b5a46a6758a35ae521c1e8bddc2fb59b61bcf72e4889f8": 0x40160000,  # Zf C3.01 EG (raw)
+        "0d68a6cd0e74d5fa95a9696807e765d11383da7831292caed82b12df035a888f": 0x40160000,  # Z5II C1.10 EG (raw)
+        "6358e1da49a5fc4b136e6ee437af62292daf6f0cec7029bc5dcbdb0c9df763dd": 0x40160000,  # Z9 C5.30 EG (raw)
+    }
+    assert eg_sha in eg_bases, f"unexpected stock EG sha256 {eg_sha}"
+    eg_base = eg_bases[eg_sha]
     for n in (1, 2, 3):
-        assert stock_trace(eg, n) == expected_writes[n]
-    assert not stock_trace(eg, 0) and not stock_trace(eg, 4)
+        assert stock_trace(eg, n, eg_base) == expected_writes[n]
+    assert not stock_trace(eg, 0, eg_base) and not stock_trace(eg, 4, eg_base)
 
 board = Board()
 for form in ("cpu", "cpu info 1", "cpu kick 0", "cpu kick 4", "cpu kick -1", "cpu kick 1 2"):

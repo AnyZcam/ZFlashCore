@@ -20,7 +20,7 @@ class End(C.Structure):
 def number(n):
     return int(n,16) if isinstance(n,str) else n
 
-vector_file=Path(os.environ.get("SAP1_VECTORS",Path.home()/"agyResearch/sap1-vectors/out/vectors.json"))
+vector_file=Path(os.environ.get("SAP1_VECTORS",Path(__file__).resolve().parent/"sap1-vectors.json"))
 if not vector_file.is_file():
     raise unittest.SkipTest("set SAP1_VECTORS to the independent vectors.json")
 vectors=json.loads(vector_file.read_text())

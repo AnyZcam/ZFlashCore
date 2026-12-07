@@ -1,5 +1,5 @@
-#ifndef ZFLASH_NVME_C_H
-#define ZFLASH_NVME_C_H
+#ifndef Z6III_NVME_C_H
+#define Z6III_NVME_C_H
 #include "model_profile.h"
 #include <stddef.h>
 #include <stdint.h>

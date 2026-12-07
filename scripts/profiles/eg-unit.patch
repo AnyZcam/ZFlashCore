@@ -1,0 +1,541 @@
+diff --git a/client_flash_seq.c b/client_flash_seq.c
+index 80eac2f..2b4769c 100644
+--- a/client_flash_seq.c
++++ b/client_flash_seq.c
+@@ -1,8 +1,7 @@
+ #include "client_flash_seq.h"
+ #include <string.h>
+
+-_Static_assert(EG_BATCH_BYTES<=FLASH_LPAGE && EG_BATCH_BYTES%FLASH_NOR_PAGE==0 &&
+-               FLASH_GROUP_BYTES%EG_BATCH_BYTES==0,"EG batch must fit the existing scratch page");
++_Static_assert(FLASH_LPAGE>=2*FLASH_NOR_PAGE,"space for actual and expected compare pages");
+
+ enum flash_result flash_eg_begin(struct flash_sequence *s, uint32_t groups, const uint8_t *image, size_t bytes) {
+     *s=(struct flash_sequence){.phase=FS_ERASE,.units=groups,.image=image,.bytes=bytes,.attempt=1};
+@@ -66,15 +65,13 @@ static int page_equal(const uint8_t *a,const uint8_t *b) {
+     }
+     return 1;
+ }
+-static void source_bytes(const struct flash_sequence *s,uint8_t *out,unsigned bytes) {
++static unsigned source_span(const struct flash_sequence *s,unsigned bytes,const uint8_t **src) {
+     uint64_t pos=(uint64_t)s->index*FLASH_GROUP_BYTES+s->offset;
+-    size_t n=0;
+-    if (pos<s->bytes) {
+-        n=s->bytes-(size_t)pos;
+-        if (n>bytes) n=bytes;
+-        memcpy(out,s->image+(size_t)pos,n);
+-    }
+-    memset(out+n,0xff,bytes-n);
++    *src=NULL;
++    if (pos>=s->bytes) return 0;
++    *src=s->image+(size_t)pos;
++    size_t left=s->bytes-(size_t)pos;
++    return left<bytes ? (unsigned)left : bytes;
+ }
+ enum flash_result flash_sequence_step(struct flash_sequence *s,const struct flash_media *io,uint8_t buf[FLASH_LPAGE]) {
+     if (s->result!=FS_MORE) return s->result;
+@@ -97,14 +94,19 @@ enum flash_result flash_sequence_step(struct flash_sequence *s,const struct flas
+             else select_group(s,FS_SCAN,s->index+1);
+         }
+         break;
+-    case FS_PROGRAM:
+-        source_bytes(s,buf,EG_BATCH_BYTES);
+-        rc=io->write(io->context,s->index,s->offset,buf,EG_BATCH_BYTES);
++    case FS_PROGRAM: {
++        const uint8_t *src;
++        unsigned used=source_span(s,FLASH_GROUP_BYTES,&src);
++        rc=io->write(io->context,s->index,0,src,used);
+         if (rc) return failed(s,rc);
+-        if ((s->offset+=EG_BATCH_BYTES)==FLASH_GROUP_BYTES) select_group(s,FS_COMPARE,s->index);
++        select_group(s,FS_COMPARE,s->index);
+         break;
+-    case FS_COMPARE:
+-        source_bytes(s,buf+FLASH_NOR_PAGE,FLASH_NOR_PAGE);
++    }
++    case FS_COMPARE: {
++        const uint8_t *src;
++        unsigned used=source_span(s,FLASH_NOR_PAGE,&src);
++        if (used) memcpy(buf+FLASH_NOR_PAGE,src,used);
++        memset(buf+FLASH_NOR_PAGE+used,0xff,FLASH_NOR_PAGE-used);
+         rc=io->read(io->context,s->index,s->offset,buf,FLASH_NOR_PAGE);
+         if (rc || !page_equal(buf,buf+FLASH_NOR_PAGE)) return failed(s,rc);
+         if ((s->offset+=FLASH_NOR_PAGE)==FLASH_GROUP_BYTES) {
+@@ -113,6 +115,7 @@ enum flash_result flash_sequence_step(struct flash_sequence *s,const struct flas
+             select_group(s,FS_PROGRAM,s->index==s->units-1 ? 0 : s->index+1);
+         }
+         break;
++    }
+     default: return s->result=FS_RANGE;
+     }
+     return FS_MORE;
+diff --git a/client_flash_seq.h b/client_flash_seq.h
+index 6642a68..397dea1 100644
+--- a/client_flash_seq.h
++++ b/client_flash_seq.h
+@@ -6,13 +6,15 @@
+ #define FLASH_GROUP_BYTES 131072u
+ #define FLASH_NOR_PAGE 256u
+ /* Generated profile value. Physical programs remain limited to FLASH_NOR_PAGE. */
+-#define EG_BATCH_BYTES 256u
++#define EG_BATCH_BYTES FLASH_GROUP_BYTES
+ #define FLASH_LPAGE 2048u
+ enum flash_phase { FS_ERASE, FS_SCAN, FS_BLANK, FS_PROGRAM, FS_COMPARE, FS_LWRITE, FS_LREAD };
+ enum flash_result { FS_MORE, FS_DONE, FS_RANGE, FS_IO, FS_MISMATCH };
+ struct flash_media {
+     void *context;
+     int (*erase)(void *, uint32_t group);
++    /* EG receives the literal prefix of one whole group at offset zero.
++     * The writer supplies FF through the end of the group. LI writes one LPN. */
+     int (*write)(void *, uint32_t unit, uint32_t off, const uint8_t *, uint32_t bytes);
+     int (*read)(void *, uint32_t unit, uint32_t off, uint8_t *, uint32_t bytes);
+ };
+diff --git a/client_flash_trial.c b/client_flash_trial.c
+index a87ac41..22b2d02 100644
+--- a/client_flash_trial.c
++++ b/client_flash_trial.c
+@@ -15,11 +15,11 @@ struct eg_times eg_times;
+ _Static_assert(NOR_UNIT==FLASH_GROUP_BYTES && NAND_FTL_LPAGE_BYTES==FLASH_LPAGE,"ZR scratch geometry");
+ static int erase_group(void *ctx,uint32_t group) {
+     (void)ctx;
+-    return group ? NOR_ARGUMENT : nor_erase(FLASH_SCRATCH_UNIT);
++    return group ? NOR_ARGUMENT : nor_eg_erase();
+ }
+ static int nor_write_page(void *ctx,uint32_t group,uint32_t off,const uint8_t *p,uint32_t n) {
+     (void)ctx;
+-    if (group || off>NOR_UNIT-EG_BATCH_BYTES || off%EG_BATCH_BYTES || n!=EG_BATCH_BYTES) return NOR_ARGUMENT;
++    if (group) return NOR_ARGUMENT;
+     return nor_eg_program(off,p,n);
+ }
+ static int nor_read_part(void *ctx,uint32_t group,uint32_t off,uint8_t *p,uint32_t n) {
+@@ -125,7 +125,14 @@ static int execute(struct flash_trial *t,uint8_t *work) {
+     if (whiteboard_cancelled()) return PATCH_CANCELLED;
+     if (writing) w->flash.touched=1;
+     uint32_t begin=li ? 0 : eg_now();
+-    enum flash_result r=flash_sequence_step(s,li ? &li_media : &eg_media,work);
++    /* A read-only turn covers at most 2 KiB. Yield on any state transition.
++     * Programming services control after each acknowledged physical page. */
++    unsigned steps=(phase==FS_BLANK || phase==FS_SCAN || phase==FS_COMPARE) ? FLASH_LPAGE/FLASH_NOR_PAGE : 1;
++    unsigned index=s->index;
++    enum flash_result r;
++    do {
++        r=flash_sequence_step(s,li ? &li_media : &eg_media,work);
++    } while (--steps && r==FS_MORE && s->phase==phase && s->index==index);
+     if (!li) {
+         enum eg_timer timer=phase==FS_ERASE ? EG_ERASE : phase==FS_PROGRAM ? EG_PROGRAM :
+                             phase==FS_COMPARE ? EG_COMPARE : EG_BLANK;
+@@ -143,7 +150,7 @@ int flash_trial_step(struct flash_trial *t,const struct patch_reader *file,uint8
+     if (t->phase==FT_PREIMAGE || t->phase==FT_RECHECK) return hash_target(t,stage,work);
+     if (t->phase==FT_CONSENT) { start_hash(t,FT_RECHECK); return PATCH_OK; }
+     if (t->phase==FT_EXEC) {
+-        if (t->role==UPDATE_EG && capacity<EG_BATCH_BYTES) return PATCH_TARGET;
++        if (capacity<FLASH_LPAGE) return PATCH_TARGET;
+         return execute(t,work);
+     }
+     return PATCH_STATE;
+diff --git a/eg_perf.h b/eg_perf.h
+index c85b37d..25a06dd 100644
+--- a/eg_perf.h
++++ b/eg_perf.h
+@@ -5,13 +5,14 @@
+ #include "client_flash_seq.h"
+
+ enum eg_timer { EG_PRE, EG_SETUP, EG_FEED, EG_WAIT, EG_SERVICE, EG_CLOSE, EG_POST,
+-                EG_ERASE, EG_BLANK, EG_PROGRAM, EG_COMPARE, EG_TIMERS };
++                EG_ERASE, EG_BLANK, EG_PROGRAM, EG_COMPARE, EG_SETTLE, EG_WIP, EG_TIMERS };
+ struct eg_times {
+-    uint32_t ticks[EG_TIMERS], start, generation, pages, batches, samples, slow_polls;
++    uint32_t ticks[EG_TIMERS], start, generation, pages, batches, samples, slow_polls, erase_polls;
+     unsigned active, programming;
+ };
+ extern struct eg_times eg_times;
+ int nor_eg_program(uint32_t offset, const uint8_t *data, uint32_t len);
++int nor_eg_erase(void);
+
+ #ifdef USB_HOST_TEST
+ #include <time.h>
+diff --git a/nor.c b/nor.c
+index eaa0efd..7b3635e 100644
+--- a/nor.c
++++ b/nor.c
+@@ -10,6 +10,7 @@
+ #include "eg_perf.h"
+ #include "patch_job.h"
+ #include "crc32.h"
++#include <string.h>
+ #ifndef NOR_HOST_TEST
+ #include "probe.h"
+ #include "usb/cdc.h"
+@@ -270,8 +271,31 @@ static int subset(uint32_t off, const uint8_t *data, uint32_t len) {
+     }
+     return NOR_OK;
+ }
+-static int program(uint32_t off,const uint8_t *data,uint32_t len,int prepared) {
+-    if (!data || !nor_span(off,len) || ((off|len)&3) || len>(prepared ? EG_BATCH_BYTES : NOR_DATA_MAX) ||
++static int feed_words(uint32_t address,const uint8_t *data,unsigned n) {
++    for (unsigned i=0;i<n;i+=4) {
++        uint32_t word=(uint32_t)data[i]|((uint32_t)data[i+1]<<8)|
++            ((uint32_t)data[i+2]<<16)|((uint32_t)data[i+3]<<24);
++        if (nor_hw_write(address+i,word)) return NOR_BUS;
++    }
++    return NOR_OK;
++}
++static int eg_feed_page(uint32_t address,const uint8_t *data,unsigned used) {
++    _Alignas(4) uint8_t tail[FLASH_NOR_PAGE];
++    if (used<FLASH_NOR_PAGE || ((uintptr_t)data&3)) {
++        if (used) memcpy(tail,data,used);
++        memset(tail+used,0xff,FLASH_NOR_PAGE-used);
++        data=tail;
++    }
++#ifdef NOR_HOST_TEST
++    return feed_words(address,data,FLASH_NOR_PAGE);
++#else
++    if (!probe_ready) return NOR_BUS;
++    probe_reset();
++    return probe_eg_feed_page(address,data) ? NOR_BUS : NOR_OK;
++#endif
++}
++static int program(uint32_t off,const uint8_t *data,uint32_t len,unsigned available,int prepared) {
++    if ((!data && available) || available>len || !nor_span(off,len) || ((off|len)&3) || len>(prepared ? EG_BATCH_BYTES : NOR_DATA_MAX) ||
+         off/NOR_UNIT!=(off+len-1)/NOR_UNIT) return NOR_ARGUMENT;
+     uint32_t t=eg_times.programming ? eg_now() : 0;
+     int r=begin(); if (r) return r;
+@@ -306,11 +330,8 @@ static int program(uint32_t off,const uint8_t *data,uint32_t len,int prepared) {
+         if (!r) r=write_reg(0x7c,n);
+         if (!r) r=write_reg(0x80,6);
+         if (!r) { whiteboard_nor_changed(); r=write_reg(0x70,1); }
+-        for (unsigned i=0;!r && i<n;i+=4) {
+-            uint32_t word=(uint32_t)data[i]|((uint32_t)data[i+1]<<8)|
+-                ((uint32_t)data[i+2]<<16)|((uint32_t)data[i+3]<<24);
+-            if (nor_hw_write(NOR_BASE+off+i,word)) r=NOR_BUS;
+-        }
++        unsigned used=available<n ? available : n;
++        if (!r) r=prepared ? eg_feed_page(NOR_BASE+off,data,used) : feed_words(NOR_BASE+off,data,n);
+         if (!r) {
+             if (eg_times.programming) eg_lap(EG_FEED,&t);
+             unsigned budget=NOR_PROGRAM_SLICES;
+@@ -326,11 +347,14 @@ static int program(uint32_t off,const uint8_t *data,uint32_t len,int prepared) {
+         } else if (eg_times.programming) {
+             eg_lap(EG_FEED,&t);
+         }
+-        off+=n; data+=n; len-=n;
++        off+=n; len-=n;
++        if (used) data+=used;
++        available-=used;
+         if (prepared) {
+             /* Every physical page still services EP0/cancel after its ACK.
+              * No delay floor is needed after a successful page. Busy polling
+              * retains the bounded backoff in poll(). */
++            if (!r) whiteboard_writer()->job.step_done=off-original;
+             patch_control_point();
+             if (eg_times.programming) eg_lap(EG_SERVICE,&t);
+         } else {
+@@ -350,17 +374,16 @@ static int program(uint32_t off,const uint8_t *data,uint32_t len,int prepared) {
+     return finish(r,cleanup);
+ }
+ int nor_program(uint32_t off,const uint8_t *data,uint32_t len) {
+-    return program(off,data,len,0);
++    return program(off,data,len,len,0);
+ }
+-int nor_eg_program(uint32_t offset,const uint8_t *data,uint32_t len) {
+-    if (!shell_patch_committed() || !eg_times.active || offset>NOR_UNIT-EG_BATCH_BYTES ||
+-        offset%EG_BATCH_BYTES || len!=EG_BATCH_BYTES) return NOR_ARGUMENT;
++int nor_eg_program(uint32_t offset,const uint8_t *data,uint32_t used) {
++    if (!shell_patch_committed() || !eg_times.active || offset || used>NOR_UNIT) return NOR_ARGUMENT;
+     eg_times.programming=1;
+-    int r=program(FLASH_SCRATCH_UNIT*NOR_UNIT+offset,data,len,EG_BATCH_BYTES>FLASH_NOR_PAGE);
++    int r=program(FLASH_SCRATCH_UNIT*NOR_UNIT,data,NOR_UNIT,used,1);
+     eg_times.programming=0;
+     return r;
+ }
+-int nor_erase(uint32_t unit) {
++static int erase_unit(uint32_t unit,int verify_here) {
+     if (unit>=NOR_BOUND/NOR_UNIT) return NOR_ARGUMENT;
+     int r=begin(); if (r) return r;
+     uint32_t strap;
+@@ -385,15 +408,19 @@ int nor_erase(uint32_t unit) {
+         /* FACT FINE201 is an unconditional CNTPCT/25 delay before05.
+          * INFERENCE 20x100us conservative spin slices replace it. UNKNOWN
+          * exact stock wall duration/current calibration; not timer emulation. */
++        uint32_t wait_start=verify_here ? 0 : eg_now();
+         for (unsigned i=0;i<NOR_SETTLE_SLICES;++i) nor_hw_pause();
++        if (!verify_here) eg_lap(EG_SETTLE,&wait_start);
+         unsigned budget=NOR_ERASE_SLICES;
+         do {
++            if (!verify_here) ++eg_times.erase_polls;
+             r=status(0x05930400,&budget,&nor_diag.status05);
+             if (r || !(nor_diag.status05&1)) break;
+             /* FACT command-busy and repeated05 share one deadline. Charge
+              * even immediately-ready commands so WIP cannot evade the cap. */
+             nor_hw_pause();
+         } while (budget);
++        if (!verify_here) eg_lap(EG_WIP,&wait_start);
+         if (!r && (nor_diag.status05&1)) r=NOR_TIMEOUT;
+         if (!r) {
+             nor_diag.phase=8; budget=NOR_CMD_SLICES;
+@@ -404,7 +431,15 @@ int nor_erase(uint32_t unit) {
+     }
+     nor_diag.phase=9;
+     int cleanup=started ? command(0x04000001) : 0;
+-    if (!r && !cleanup) { nor_diag.phase=10; r=compare(first,0,NOR_UNIT); }
++    if (!r && !cleanup && verify_here) { nor_diag.phase=10; r=compare(first,0,NOR_UNIT); }
+     return finish(r,cleanup);
+ }
++int nor_erase(uint32_t unit) {
++    return erase_unit(unit,1);
++}
++int nor_eg_erase(void) {
++    if (!shell_patch_committed() || !eg_times.active) return NOR_ARGUMENT;
++    /* FS_BLANK checks every byte after cleanup and before FS_PROGRAM. */
++    return erase_unit(FLASH_SCRATCH_UNIT,0);
++}
+ #endif
+diff --git a/patch_job.c b/patch_job.c
+index fd5213f..f640f46 100644
+--- a/patch_job.c
++++ b/patch_job.c
+@@ -218,7 +218,7 @@ static void finish(int e) {
+         if (j.trial.role==UPDATE_EG && eg_times.active) {
+             static const char *const labels[EG_TIMERS]={
+                 " pre=", " setup=", " feed=", " wait_ack=", " service=", " cleanup=", " post=",
+-                " erase=", " blank=", " program=", " compare="
++                " erase=", " blank=", " program=", " compare=", " erase_settle=", " erase_wip="
+             };
+             uint32_t elapsed=eg_now()-eg_times.start;
+             shell_out("PERF EG");
+@@ -227,6 +227,7 @@ static void finish(int e) {
+             field(" sessions=",eg_times.batches); field(" pages=",eg_times.pages);
+             field(" polls=",eg_times.samples); field(" busy_slices=",eg_times.slow_polls);
+             for (unsigned i=0;i<EG_TIMERS;++i) field(labels[i],eg_times.ticks[i]);
++            field(" erase_polls=",eg_times.erase_polls);
+             shell_out("\r\n"); eg_times.active=0;
+         }
+         if (e) {
+diff --git a/probe.h b/probe.h
+index 3b9a658..1f68900 100644
+--- a/probe.h
++++ b/probe.h
+@@ -29,4 +29,6 @@ int probe_load32(uint64_t address, uint32_t *value);
+ int probe_copy32(uint64_t address, void *destination, uint32_t words);
+ int probe_copy_crc32(uint64_t address, void *destination, uint32_t even_words, uint32_t *crc);
+ int probe_store32(uint64_t address, uint32_t value);
++/* Private to the prepared EG writer. Exactly 64 aligned 32-bit stores. */
++int probe_eg_feed_page(uint64_t address, const uint8_t *source);
+ #endif
+diff --git a/probe_trap.S b/probe_trap.S
+index 9367ec3..dd8534b 100644
+--- a/probe_trap.S
++++ b/probe_trap.S
+@@ -133,6 +133,8 @@ probe_exception:
+     address x16, probe_fault
+     ldr w30, [x16]
+ #ifndef PAYLOAD_NO_NOR
++    cmp w30, #5
++    b.eq probe_eg_fault
+     cmp w30, #4
+     b.eq 5f
+     cmp w30, #3
+@@ -175,6 +177,16 @@ probe_exception:
+ 6:  str x30, [x16, #24]
+     address x30, probe_fused_abort /* no failed pair store or CRC publication */
+     msr elr_el3, x30
++    b 4f
++probe_eg_fault:
++    tbz x17, #6, probe_fatal
++    mrs x30, elr_el3
++    address x17, probe_eg_store_insn
++    cmp x17, x30
++    b.ne probe_fatal
++    str x30, [x16, #24]
++    address x30, probe_eg_feed_abort
++    msr elr_el3, x30
+ #endif
+ 4:
+     mrs x17, esr_el3
+@@ -256,4 +268,29 @@ probe_write_resume:
+     ldr w0, [x9, #4]
+     ret
+ .size probe_store32, .-probe_store32
++
++.section .text.probe_eg_feed_page,"ax"
++.global probe_eg_feed_page, probe_eg_store_insn, probe_eg_feed_abort
++.type probe_eg_feed_page,%function
++probe_eg_feed_page:
++    dsb sy
++    address x9, probe_fault
++    mov w10, #5
++    str w10, [x9]
++    dsb sy
++    mov w2, #64
++1:  ldr w10, [x1], #4
++probe_eg_store_insn:
++    str w10, [x0], #4
++    subs w2, w2, #1
++    b.ne 1b
++    dsb sy                         /* complete page feed before the fresh +70 poll */
++    str wzr, [x9]
++    mov w0, #0
++    ret
++probe_eg_feed_abort:
++    dsb sy                         /* synchronous store fault already recorded and disarmed */
++    mov w0, #1
++    ret
++.size probe_eg_feed_page, .-probe_eg_feed_page
+ .section .note.GNU-stack,"",%progbits
+diff --git a/tests/client_surface_fixture.c b/tests/client_surface_fixture.c
+index ac76eea..79d54b5 100644
+--- a/tests/client_surface_fixture.c
++++ b/tests/client_surface_fixture.c
+@@ -177,10 +177,13 @@ int nor_program(uint32_t at,const uint8_t *p,uint32_t n) {
+     return 0;
+ }
+ #ifdef EG_BATCH_BYTES
++int nor_eg_erase(void) { return nor_erase(FLASH_SCRATCH_UNIT); }
+ int nor_eg_program(uint32_t offset,const uint8_t *p,uint32_t n) {
+-    if (n!=EG_BATCH_BYTES || offset>NOR_UNIT-n || offset%EG_BATCH_BYTES) abort();
+-    for (unsigned pos=0;pos<n;pos+=FLASH_NOR_PAGE) {
+-        int rc=nor_program(FLASH_SCRATCH_UNIT*NOR_UNIT+offset+pos,p+pos,FLASH_NOR_PAGE);
++    if (offset || n>NOR_UNIT) abort();
++    for (unsigned pos=0;pos<NOR_UNIT;pos+=FLASH_NOR_PAGE) {
++        uint8_t page[FLASH_NOR_PAGE];
++        for (unsigned i=0;i<sizeof page;++i) page[i]=pos+i<n ? p[pos+i] : 0xff;
++        int rc=nor_program(FLASH_SCRATCH_UNIT*NOR_UNIT+pos,page,sizeof page);
+         if (rc) return rc;
+     }
+     return 0;
+@@ -330,10 +333,11 @@ int fixture_get(const char *path, void *out, unsigned size) {
+     return f_close(&file)==FR_OK && ok;
+ }
+ void fixture_link(unsigned up) { connected=up; ++generation; rd=available=0; shell_service(); }
++unsigned fixture_request_turns=80;
+ const char *fixture_request(const void *p,unsigned n) {
+     if (n>sizeof rx || rd!=available) abort();
+     memcpy(rx,p,n); rd=0; available=n; out_at=0; output[0]=0;
+-    for (unsigned i=0;i<80;++i) shell_service();
++    for (unsigned i=0;i<fixture_request_turns;++i) shell_service();
+     return output;
+ }
+ void fixture_put(const char *p,const void *data,unsigned n) {
+diff --git a/tests/flash_seq_fixture.c b/tests/flash_seq_fixture.c
+index c17ec93..760a6b2 100644
+--- a/tests/flash_seq_fixture.c
++++ b/tests/flash_seq_fixture.c
+@@ -18,9 +18,11 @@ static int erase_eg(void *ctx,uint32_t group) {
+ }
+ static int program_eg(void *ctx,uint32_t group,uint32_t off,const uint8_t *p,uint32_t n) {
+     const struct eg_ops *io=ctx;
+-    if (n!=EG_BATCH_BYTES) return 1;
+-    for (unsigned pos=0;pos<n;pos+=FLASH_NOR_PAGE) {
+-        int rc=io->program(io->ctx,group,off+pos,p+pos,FLASH_NOR_PAGE);
++    if (off || n>FLASH_GROUP_BYTES) return 1;
++    for (unsigned pos=0;pos<FLASH_GROUP_BYTES;pos+=FLASH_NOR_PAGE) {
++        uint8_t page[FLASH_NOR_PAGE];
++        for (unsigned i=0;i<sizeof page;++i) page[i]=pos+i<n ? p[pos+i] : 0xff;
++        int rc=io->program(io->ctx,group,pos,page,sizeof page);
+         if (rc) return rc;
+     }
+     return 0;
+diff --git a/tests/flash_trial_media.c b/tests/flash_trial_media.c
+index ba207f5..f8b70bb 100644
+--- a/tests/flash_trial_media.c
++++ b/tests/flash_trial_media.c
+@@ -44,6 +44,7 @@ static void qualify_nor(void) {
+     assert(trial.phase==FT_CONSENT && !model_mutations);
+     patch_committed=1;
+     unsigned program_reads=0, compare_reads=0, program_pauses=0;
++    unsigned blank_turns=0, compare_turns=0, erase_reads=0, blank_reads=0;
+     for (unsigned i=0;i<2048 && trial.phase!=FT_DONE;++i) {
+         enum trial_phase before=trial.phase;
+         enum flash_phase phase=trial.seq.phase;
+@@ -53,11 +54,18 @@ static void qualify_nor(void) {
+             program_reads+=model_array_reads-reads;
+             program_pauses+=model_pauses-pauses;
+         }
+-        if (before==FT_EXEC && phase==FS_COMPARE) compare_reads+=model_array_reads-reads;
++        if (before==FT_EXEC && phase==FS_ERASE) erase_reads+=model_array_reads-reads;
++        if (before==FT_EXEC && phase==FS_BLANK) { ++blank_turns; blank_reads+=model_array_reads-reads; }
++        if (before==FT_EXEC && phase==FS_COMPARE) { ++compare_turns; compare_reads+=model_array_reads-reads; }
+     }
+     assert(trial.phase==FT_DONE && trial.seq.verified==1 && !trial.seq.failures);
+     assert(model_array_writes==NOR_UNIT/4 && model_mutations==1+model_array_writes);
+     assert(compare_reads==NOR_UNIT/4);
++    assert(!erase_reads && blank_reads==NOR_UNIT/4);
++    assert(eg_times.erase_polls>0);
++    assert(blank_turns==NOR_UNIT/FLASH_LPAGE && compare_turns==blank_turns);
++    printf("EG blank_turns=%u compare_turns=%u erase_array_reads=%u blank_words=%u\n",
++           blank_turns,compare_turns,erase_reads,blank_reads);
+ #ifdef EG_BATCH_BYTES
+     assert(eg_times.batches==NOR_UNIT/EG_BATCH_BYTES && eg_times.pages==NOR_UNIT/FLASH_NOR_PAGE);
+     assert(program_reads==(EG_BATCH_BYTES==FLASH_NOR_PAGE ? 2*NOR_UNIT/4 : 0));
+@@ -93,7 +101,7 @@ static void qualify_nor(void) {
+ static void qualify_eg_errors(void) {
+     const uint32_t start=FLASH_SCRATCH_UNIT*NOR_UNIT;
+     _Alignas(8) uint8_t block[EG_BATCH_BYTES], work[FLASH_LPAGE];
+-    for (unsigned i=0;i<sizeof block;++i) block[i]=(uint8_t)(i*13+7);
++    for (unsigned i=0;i<sizeof block;++i) block[i]=(uint8_t)(i*13+(i>>8)*37+(i>>16)+7);
+     nor_model_reset();
+     patch_committed=0;
+     eg_times=(struct eg_times){.active=1};
+@@ -101,7 +109,8 @@ static void qualify_eg_errors(void) {
+     patch_committed=1;
+     assert(nor_eg_program(1,block,sizeof block)==NOR_ARGUMENT);
+     assert(nor_eg_program(NOR_UNIT,block,sizeof block)==NOR_ARGUMENT);
+-    assert(nor_eg_program(0,block,sizeof block-4)==NOR_ARGUMENT && !model_mutations);
++    assert(nor_eg_program(0,block,sizeof block+1)==NOR_ARGUMENT && !model_mutations);
++    assert(nor_eg_program(0,NULL,1)==NOR_ARGUMENT && !model_mutations);
+     eg_times.active=0;
+     assert(nor_eg_program(0,block,sizeof block)==NOR_ARGUMENT);
+     eg_times.active=1;
+@@ -135,6 +144,14 @@ static void qualify_eg_errors(void) {
+         rc=flash_trial_step(&t,NULL,block,work,sizeof work);
+     assert((rc==PATCH_VERIFY || rc==PATCH_IO) && !t.seq.verified && t.seq.attempt==6 && t.seq.failures==6);
+     assert(t.phase!=FT_DONE);
++    /* A persistent non-FF final byte blocks page zero on every attempt. */
++    nor_model_reset(); model_bad_erase=1;
++    assert(flash_eg_begin(&t.seq,1,block,sizeof block)==FS_MORE);
++    rc=PATCH_OK;
++    for (unsigned turn=0;turn<1000 && rc==PATCH_OK;++turn)
++        rc=flash_trial_step(&t,NULL,block,work,sizeof work);
++    assert(rc==PATCH_VERIFY && t.seq.attempt==6 && t.seq.failures==6 && !model_array_writes);
++    puts("PASS incomplete erase fails at final byte before first program");
+     if (EG_BATCH_BYTES>FLASH_NOR_PAGE) {
+         nor_model_reset();
+         whiteboard_begin(SAP1_OP_FLASH,cur_gen); whiteboard_writer()->flash.kind=1;
+@@ -142,6 +159,7 @@ static void qualify_eg_errors(void) {
+         cut_after_words=FLASH_NOR_PAGE/4;
+         assert(nor_eg_program(0,block,sizeof block)==NOR_CANCEL);
+         assert(eg_times.pages==1 && model_array_writes==FLASH_NOR_PAGE/4 && nor_flash[start+256]==255);
++        assert(whiteboard_get()->job.step_done==FLASH_NOR_PAGE);
+     }
+     puts("PASS EG bounds and ownership, detached page completion, prolonged busy, bus fault, corrupt data retry cap, physical page cancellation");
+ }
+diff --git a/tests/test_flash_trial.py b/tests/test_flash_trial.py
+index da04a5d..d4e5407 100644
+--- a/tests/test_flash_trial.py
++++ b/tests/test_flash_trial.py
+@@ -98,9 +98,11 @@ class Trial(unittest.TestCase):
+         receipt = self.terminal(self.confirm(token), 0)
+         self.assertIn(b"DONE FLASH SCRATCH", receipt)
+         if hasattr(self.d, "nor_eg_program"):
+-            self.assertRegex(receipt, rb"PERF EG batch=(00000100|00000800) hz=00001f40")
++            self.assertIn(b"PERF EG batch=00020000 hz=00001f40", receipt)
+             self.assertIn(b" busy_slices=", receipt)
+             self.assertIn(b" compare=", receipt)
++            self.assertIn(b" erase_wip=", receipt)
++            self.assertIn(b" erase_polls=", receipt)
+         self.assertEqual(self.scratch_bytes(), data.ljust(UNIT, b"\xff"))
+         self.assertEqual((self.count("trial_erases").value, self.count("trial_programs").value), (1, 512))
+
+@@ -217,8 +219,12 @@ class Trial(unittest.TestCase):
+         self.handshake()
+         self.assertEqual(self.count("mutations").value, 0)
+         token = self.challenge()
++        # Observe the 64-turn blank scan before a default 80-turn poll finishes it.
++        turns = self.count("fixture_request_turns")
++        self.addCleanup(setattr, turns, "value", turns.value)
++        turns.value = 8
+         self.confirm(token)
+-        for _ in range(16):
++        for _ in range(64):
+             if self.count("trial_erases").value:
+                 break
+             self.wire()

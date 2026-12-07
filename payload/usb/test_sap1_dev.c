@@ -223,6 +223,81 @@ static void dev_nor_unit_hash(void) {
     puts("PASS SAP1 NOR hash/pull: zero, erased, 128 nonuniform interior bytes, unaligned ranges, mid-unit fault and fresh hash");
 }
 
+static void dev_nor_push_stream(void) {
+    const uint32_t unit=14u, off=unit*NOR_UNIT;
+    static uint8_t img[NOR_UNIT];
+    for (unsigned i=0;i<NOR_UNIT;++i) img[i]=(uint8_t)((i*41u+0x37u)&0xffu);
+    uint32_t old_crc=wire_crc(nor_flash+off,NOR_UNIT);
+    uint32_t new_crc=wire_crc(img,NOR_UNIT);
+    /* dev_nor_unit_hash() left nor_diag.poisoned=1: verify --no-confirm refuses even ordinary unit 14,
+     * while live-CRC push emits WARNING NOR poisoned as SAP1_K_TEXT before READY_STREAM and succeeds. */
+    assert(nor_diag.poisoned);
+    unsigned mut_before=model_mutations;
+    uint8_t nc_push[17];
+    const uint32_t ord_nc[]={off,NOR_UNIT,0u,new_crc};
+    memcpy(nc_push,ord_nc,16); nc_push[16]=SAP1_DEV_FLAG_NOCONFIRM;
+    dev_send(SAP1_OP_NOR_PUSH,nc_push,sizeof nc_push); drive(400);
+    dev_fin(SAP1_OP_NOR_PUSH,SAP1_ENGINE_ERROR,0);
+    assert(whiteboard_get()->job.error==100 && model_mutations==mut_before);
+    const uint32_t push_args[]={off,NOR_UNIT,old_crc,new_crc};
+    dev_send(SAP1_OP_NOR_PUSH,push_args,sizeof push_args); drive(400);
+    unsigned tn=0;
+    const uint8_t *tp=dev_frame(SAP1_K_TEXT,0,&tn);
+    assert(tn>20 && memcmp(tp,"WARNING NOR poisoned",20)==0);
+    dev_ready(1,1,NOR_UNIT);
+    assert(cursor==captured_length);
+    input_bytes(img,NOR_UNIT);
+    drive(2000);
+    raw_fin(SAP1_OP_NOR_PUSH,NOR_UNIT,new_crc);
+    assert(!memcmp(nor_flash+off,img,NOR_UNIT));
+    /* Clear poison and test unpoisoned ordinary + boot/tail protection. */
+    nor_model_attach();
+    memcpy(nor_flash+off,img,NOR_UNIT);
+    /* Repeat with stale old_crc: refused pre-stream with detail=100. */
+    dev_send(SAP1_OP_NOR_PUSH,push_args,sizeof push_args); drive(400);
+    dev_fin(SAP1_OP_NOR_PUSH,SAP1_ENGINE_ERROR,0);
+    assert(whiteboard_get()->job.error==100);
+    /* --no-confirm on protected boot (unit 0) and calibration/identity tail (NOR_EG_END) refused pre-stream. */
+    mut_before=model_mutations;
+    const uint32_t boot_nc[]={0u,NOR_UNIT,0u,new_crc};
+    memcpy(nc_push,boot_nc,16); nc_push[16]=SAP1_DEV_FLAG_NOCONFIRM;
+    dev_send(SAP1_OP_NOR_PUSH,nc_push,sizeof nc_push); drive(400);
+    dev_fin(SAP1_OP_NOR_PUSH,SAP1_ENGINE_ERROR,0);
+    assert(whiteboard_get()->job.error==100 && model_mutations==mut_before);
+    const uint32_t tail_nc[]={NOR_EG_END,NOR_UNIT,0u,new_crc};
+    memcpy(nc_push,tail_nc,16); nc_push[16]=SAP1_DEV_FLAG_NOCONFIRM;
+    dev_send(SAP1_OP_NOR_PUSH,nc_push,sizeof nc_push); drive(400);
+    dev_fin(SAP1_OP_NOR_PUSH,SAP1_ENGINE_ERROR,0);
+    assert(whiteboard_get()->job.error==100 && model_mutations==mut_before);
+    uint8_t nc_erase[9];
+    const uint32_t tail_e[]={NOR_EG_END/NOR_UNIT,0u};
+    memcpy(nc_erase,tail_e,8); nc_erase[8]=SAP1_DEV_FLAG_NOCONFIRM;
+    dev_send(SAP1_OP_NOR_ERASE,nc_erase,sizeof nc_erase); drive(400);
+    dev_fin(SAP1_OP_NOR_ERASE,SAP1_ENGINE_ERROR,0);
+    assert(whiteboard_get()->job.error==100 && model_mutations==mut_before);
+    /* Ranged nor-write-stream (0x3b) over real CDC/DWC3 slots (unpoisoned, zero leading text). */
+    static uint8_t span_data[4096];
+    for (unsigned i=0;i<sizeof span_data;++i) span_data[i]=(uint8_t)((i*17u+3u)&0xffu);
+    uint32_t span_crc=wire_crc(span_data,sizeof span_data);
+    const uint32_t ws_args[]={off+0x1004u,sizeof span_data,new_crc,span_crc};
+    dev_send(SAP1_OP_NOR_WRITE_STREAM,ws_args,sizeof ws_args); drive(400);
+    dev_ready(1,1,sizeof span_data);
+    assert(cursor==captured_length);
+    input_bytes(span_data,sizeof span_data);
+    drive(2000);
+    raw_fin(SAP1_OP_NOR_WRITE_STREAM,sizeof span_data,span_crc);
+    assert(!memcmp(nor_flash+off+0x1004u,span_data,sizeof span_data));
+    assert(nor_flash[off]==0xffu && nor_flash[off+0x1000u]==0xffu);
+    /* Restore unit 14 via --no-confirm on unpoisoned ordinary unit. */
+    memcpy(nc_push,ord_nc,16); nc_push[16]=SAP1_DEV_FLAG_NOCONFIRM;
+    dev_send(SAP1_OP_NOR_PUSH,nc_push,sizeof nc_push); drive(400);
+    dev_ready(1,1,NOR_UNIT);
+    input_bytes(img,NOR_UNIT); drive(2000);
+    raw_fin(SAP1_OP_NOR_PUSH,NOR_UNIT,new_crc);
+    assert(!memcmp(nor_flash+off,img,NOR_UNIT));
+    puts("PASS SAP1 NOR push/write-stream over real DWC3/CDC: poisoned escalation, boot+tail --no-confirm refusal, ordinary --no-confirm, ranged stream");
+}
+
 static void dev_card_activate(void) {
     const unsigned op=SAP1_OP_CARD_ACTIVATE;
     assert(sap1_opmap()[op/8]&(1u<<(op%8)));
@@ -307,17 +382,8 @@ static void dev_nand(int logical) {
     assert(le_word(tail+16)==count && le_word(tail+20)==count && le_word(tail+24)==(logical ? 1 : count));
     assert(le_word(tail+28)==(logical ? count-2 : 0));
 }
-/* The ordinary NOR model has 24 units. Model the catalogued scratch fixture
- * as erased for the patch planner. */
-int __real_nor_read(uint32_t,void *,uint32_t);
-int __wrap_nor_read(uint32_t off,void *bytes,uint32_t n) {
-    const struct patch_region *r=patch_find_region(PATCH_ZR_885,0x1000a);
-    if (r && off>=r->base && (uint64_t)off+n<=(uint64_t)r->base+r->length) {
-        memset(bytes,255,n);
-        return NOR_OK;
-    }
-    return __real_nor_read(off,bytes,n);
-}
+/* Verify SAP1 dev patch check/apply preimage refusal against catalogued PATCH_EG
+ * (unit 11 = 0x160000, inside the 24-unit synthetic NOR array). */
 static void dev_consent(void) {
     unsigned writes=model_mutations, nand_writes=nm.programs, erases=nm.erases;
     uint8_t file[512];
@@ -481,6 +547,66 @@ static void dev_patch_apply_and_revert(void) {
     (void)dev_fin(SAP1_OP_REVERT, SAP1_OK, 0);
     assert(!memcmp(nor_flash + eg_base, stock_u0, NOR_UNIT));
 
+    /* 3. Bug A (read_phys_fast splice/private leak), Bug C (pre-start WB_TRANSFER),
+     *    and SAP1_OP_HISTORY subop SAP1_HISTORY_PURGE (discard archive without NOR touch). */
+    dev_send(SAP1_OP_PATCH_APPLY, "DEVREV.SPT", 10);
+    drive(4000);
+    (void)dev_fin(SAP1_OP_PATCH_APPLY, SAP1_OK, 0);
+    assert(whiteboard_get()->job.archive == WB_PRESENT);
+    /* Plant stale erased-page residue from boot mount, then run SAP1_OP_HISTORY (read_phys_fast). */
+    nd.page.row = 755u; nd.page.status = 0x0000c002u;
+    nd.page.flags = NP_GUARD | NP_OBSERVED; nd.stage = 730u; nd.measured |= NM_META;
+    dev_send(SAP1_OP_HISTORY, NULL, 0);
+    drive(400);
+    (void)dev_fin(SAP1_OP_HISTORY, SAP1_OK, 0);
+    assert(!(nd.page.flags & NP_VALID) && !(nd.measured & NM_META));
+
+    /* Refused nand-dump while occupied: ND_BUSY, not WB_TRANSFER, no private ROOT_B tag leak. */
+    const uint32_t dump_range[] = {0, 1, 0, 2};
+    dev_send(SAP1_OP_NAND_DUMP, dump_range, sizeof dump_range);
+    drive(400);
+    char diag_text[2048];
+    unsigned diag_len = 0, fn = 0;
+    while (cursor + 28 <= captured_length && (uint8_t)captured[cursor + 2] == SAP1_K_TEXT) {
+        const uint8_t *t = dev_frame(SAP1_K_TEXT, 0, &fn);
+        unsigned take = diag_len + fn < sizeof diag_text - 1 ? fn : (sizeof diag_text - 1 - diag_len);
+        if (take) { memcpy(diag_text + diag_len, t, take); diag_len += take; }
+    }
+    diag_text[diag_len] = 0;
+    const uint8_t *fin = dev_frame(SAP1_K_FIN, SAP1_ENGINE_ERROR, &fn);
+    assert(fn == SAP1_FIN_COMMON && fin[0] == SAP1_OP_NAND_DUMP && fin[1] != WB_TRANSFER);
+    assert(whiteboard_get()->job.error == ND_BUSY);
+    assert(strstr(diag_text, "retained_meta24=unmeasured") != NULL);
+    assert(strstr(diag_text, "3fd70000") == NULL);
+
+    /* History purge clears NAND archive to WB_EMPTY without touching NOR. */
+    muts_before = model_mutations;
+    const uint8_t purge_sub = SAP1_HISTORY_PURGE;
+    dev_send(SAP1_OP_HISTORY, &purge_sub, 1);
+    drive(4000);
+    (void)dev_fin(SAP1_OP_HISTORY, SAP1_OK, 0);
+    assert(model_mutations == muts_before);
+    assert(!memcmp(nor_flash + eg_base, expected_patched, NOR_UNIT));
+    assert(whiteboard_get()->job.archive == WB_EMPTY && nand_history_mapped() == 0);
+    /* Second purge on empty archive is an idempotent no-op. */
+    dev_send(SAP1_OP_HISTORY, &purge_sub, 1);
+    drive(400);
+    (void)dev_fin(SAP1_OP_HISTORY, SAP1_OK, 0);
+    assert(whiteboard_get()->job.archive == WB_EMPTY && nand_history_mapped() == 0);
+
+    /* 4. Bug B: repeated nand-dump + nand-verify on mounted FTL without WB_UNSEEN lockout. */
+    dev_send(SAP1_OP_NAND_DUMP, dump_range, sizeof dump_range);
+    drive(400);
+    (void)dev_fin(SAP1_OP_NAND_DUMP, SAP1_OK, 0);
+    assert(whiteboard_get()->job.archive == WB_EMPTY);
+    dev_send(SAP1_OP_NAND_VERIFY, NULL, 0);
+    drive(400);
+    (void)dev_fin(SAP1_OP_NAND_VERIFY, SAP1_OK, 0);
+    dev_send(SAP1_OP_NAND_DUMP, dump_range, sizeof dump_range);
+    drive(400);
+    (void)dev_fin(SAP1_OP_NAND_DUMP, SAP1_OK, 0);
+    assert(whiteboard_get()->job.archive == WB_EMPTY);
+
     nm.mutate_hook = NULL;
     nm.row_source = logical_page;
     free(dev_rw_nand);
@@ -614,6 +740,7 @@ static void sap1_dev_tests(void) {
     whiteboard_init(); nand_setup(0); nor_model_attach(); trace_enabled=0; dev_hello();
     dev_cards();
     dev_nor_unit_hash();
+    dev_nor_push_stream();
     dev_card_activate();
 #ifdef PERF_PULL_BYTES
     dev_timed_card_pulls();

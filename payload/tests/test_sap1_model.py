@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 P = Path(__file__).resolve().parents[1]
-external = Path(os.environ.get("SAP1_FIXTURES", Path.home()/"agyResearch/sap1-fixtures/out"))
+external = Path(os.environ.get("SAP1_FIXTURES", Path(__file__).resolve().parent/"sap1-fixtures"))
 if not (external/"runner.py").is_file() or not (external/"fixture.c").is_file():
     raise unittest.SkipTest("set SAP1_FIXTURES to the external CDC fixture directory")
 spec = importlib.util.spec_from_file_location("external_sap1_runner", external/"runner.py")
