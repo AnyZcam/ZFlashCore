@@ -1,4 +1,4 @@
-/* Polled bare-metal F_SDH30 (0x17820000) block driver for Nikon Zf (Slot 1) & Z5II (Slot 1).
+/* Polled bare-metal F_SDH30 (0x17820000) block driver for Nikon Zf (Slot 1), Z5II (Slot 1), & Z50II (single SD slot).
  *
  * Implements the stock loader-3.01.bin legacy mode-5 cold-init sequence
  * (3.3V, 4-bit, 50 MHz High-Speed with 25 MHz fallback) and polled 32-bit

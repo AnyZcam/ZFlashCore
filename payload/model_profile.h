@@ -35,9 +35,9 @@
 #ifndef PAYLOAD_FLASH_SCRATCH_TRIAL
 #define PAYLOAD_FLASH_SCRATCH_TRIAL 0
 #endif
-/* Compile the component flash planner/executor for ZR, Z8, Z6III, Zf, Z5II, and Z9 milestone N. */
+/* Compile the component flash planner/executor for ZR, Z8, Z6III, Zf, Z5II, Z9, and Z50II milestone N. */
 #ifndef PAYLOAD_FLASH_FILE
-#if (defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)) && defined(PAYLOAD_MILESTONE_N)
+#if (defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II)) && defined(PAYLOAD_MILESTONE_N)
 #define PAYLOAD_FLASH_FILE 1
 #else
 #define PAYLOAD_FLASH_FILE 0
@@ -48,7 +48,7 @@
 #endif
 /* Shared by assembly and the preprocessed milestone linker script.
  * ZR/Z8 milestone C explicitly selects the shared CDC/card application. */
-#if (defined(PAYLOAD_MODEL_ZR) + defined(PAYLOAD_MODEL_Z8) + defined(PAYLOAD_MODEL_Z6III) + defined(PAYLOAD_MODEL_ZF) + defined(PAYLOAD_MODEL_Z5II) + defined(PAYLOAD_MODEL_Z9)) > 1
+#if (defined(PAYLOAD_MODEL_ZR) + defined(PAYLOAD_MODEL_Z8) + defined(PAYLOAD_MODEL_Z6III) + defined(PAYLOAD_MODEL_ZF) + defined(PAYLOAD_MODEL_Z5II) + defined(PAYLOAD_MODEL_Z9) + defined(PAYLOAD_MODEL_Z50II)) > 1
 #error Select one payload model
 #endif
 #ifdef PAYLOAD_MODEL_ZR
@@ -121,6 +121,19 @@
 #define LONG_ON_ITERS     2360000u
 #define GROUP_EXTRA_ITERS  765000u
 #define PLATFORM_DELAY_ITERS_PER_US 3u
+#elif defined(PAYLOAD_MODEL_Z50II)
+#define PAYLOAD_MODEL_NAME "Z50II"
+#define PAYLOAD_STORAGE_SD 1
+#define PAYLOAD_NOR_RW265 1
+#define MODEL_NOR_SERIAL_OFF 0x06300000u
+#define PAYLOAD_COUNTER_TICKS_MS 24000u
+#define PAYLOAD_LOAD_ADDRESS 0x840200000
+#define PAYLOAD_SAPP_DISCRIMINATOR 0x05
+#define DOT_ON_ITERS       590000u
+#define PULSE_OFF_ITERS    415000u
+#define LONG_ON_ITERS     2360000u
+#define GROUP_EXTRA_ITERS  765000u
+#define PLATFORM_DELAY_ITERS_PER_US 3u
 #else
 /* Preserve the rev43 default, including its C-entry stack address. */
 #define PAYLOAD_MODEL_NAME "Z6III"
@@ -143,7 +156,7 @@
 #define PLATFORM_DELAY_ITERS_PER_US 1000u
 #endif
 #endif
-#if !defined(PAYLOAD_NO_NOR) && (defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9))
+#if !defined(PAYLOAD_NO_NOR) && (defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II))
 #define PAYLOAD_SAPPATCH 1
 #endif
 #ifndef PAYLOAD_USB_WCID
@@ -165,8 +178,9 @@
     !(defined(PAYLOAD_MODEL_Z6III) && defined(PAYLOAD_MILESTONE_N)) && \
     !(defined(PAYLOAD_MODEL_ZF) && defined(PAYLOAD_MILESTONE_N)) && \
     !(defined(PAYLOAD_MODEL_Z5II) && defined(PAYLOAD_MILESTONE_N)) && \
-    !(defined(PAYLOAD_MODEL_Z9) && defined(PAYLOAD_MILESTONE_N))
-#error Milestone C requires ZR, Z8, Z6III Milestone N, Zf Milestone N, Z5II Milestone N, or Z9 Milestone N
+    !(defined(PAYLOAD_MODEL_Z9) && defined(PAYLOAD_MILESTONE_N)) && \
+    !(defined(PAYLOAD_MODEL_Z50II) && defined(PAYLOAD_MILESTONE_N))
+#error Milestone C requires ZR, Z8, Z6III Milestone N, Zf Milestone N, Z5II Milestone N, Z9 Milestone N, or Z50II Milestone N
 #endif
 #ifndef PAYLOAD_MILESTONE_N
 #define PAYLOAD_NO_NAND 1

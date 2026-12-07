@@ -5,15 +5,22 @@
 #define NOR_BASE 0x40000000u
 #define NOR_CONTROL 0x0e007000u
 #define NOR_BOUND 0x08000000u /* FACT stock software window; capacity UNKNOWN. */
-#if defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II)
+#if defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z50II)
 #define NOR_UNIT 0x10000u
-#define NOR_EG_END 0x05980000u /* FACT Z8 C3.11, Zf C3.01 & Z5II C1.10 R02 end (u22..u1431, 0x5820000 B). Z5II physical unit size gated via strap 0x0d151058.bit9; 0x10000 fails closed on 128 KiB silicon. */
+#define NOR_EG_END 0x05980000u /* FACT Z8 C3.11, Zf C3.01, Z5II C1.10 & Z50II C1.03 R02 end (u22..u1431, 0x5820000 B). Z5II gated via strap 0x0d151058.bit9, Z50II via PDR9 0x0d151024.bit6; 0x10000 fails closed on 128 KiB silicon. */
 #elif defined(PAYLOAD_MODEL_ZR)
 #define NOR_UNIT 0x20000u
 #define NOR_EG_END 0x06400000u /* FACT ZR C1.11 R02 end (u11..u799, 0x62a0000 B). */
 #else
 #define NOR_UNIT 0x20000u
 #define NOR_EG_END 0x05980000u /* FACT Z6III C2.00 & Z9 C5.30 R02 end (u11..u715, 0x5820000 B; Z9 Micron MT35XU01G 2c:5b:1b, strap 0x0d151058.bit9=1 confirmed live). */
+#endif
+#ifdef PAYLOAD_MODEL_Z50II
+#define NOR_STRAP_ADDR  0x0d151024u /* FACT Z50II loader-1.03.bin 0x08202464 PDR9 bit 6 (0=64KiB, 1=128KiB). */
+#define NOR_STRAP_SHIFT 10u
+#else
+#define NOR_STRAP_ADDR  0x0d151058u /* FACT B124/125 PDR22 bit 9 (0=64KiB, 1=128KiB). */
+#define NOR_STRAP_SHIFT 7u
 #endif
 #define NOR_BOOT_END 0x160000u /* Conservative pre-MAIN policy bound (byte-addressed);
  * ZR/Z6III 0..10, Z8 0..21. ZR supplied loader file ends 0xe4000. */

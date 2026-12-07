@@ -74,7 +74,7 @@ unsigned client_execute(const struct client_request *r,int card_ready,unsigned s
             return patch_job_check_flash_file(which,r->name,r->name2);
         }
 #endif
-#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
+#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II)
         if (r->mode==CLIENT_CHECK) {
             if (!card_ready) { shell_out("ERR card\r\n"); return SAP1_UNAVAILABLE; }
             client_card_verify_package(r->name); return SAP1_OK;

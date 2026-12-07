@@ -36,7 +36,7 @@ void perf_add(unsigned stage, uint32_t begin);
 void perf_finish(unsigned status, unsigned bytes); /* 2 done / 3 failed */
 /* Use the existing PRF clock and stage definitions for a developer FL-0 run.
  * Its retrospective result is separate from the last stream/hash records. */
-#if PAYLOAD_DEV_EXTRACT && PAYLOAD_SAP1 && (defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || (defined(PAYLOAD_MODEL_Z6III) && defined(PAYLOAD_MILESTONE_C)))
+#if PAYLOAD_DEV_EXTRACT && PAYLOAD_SAP1 && (defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II) || (defined(PAYLOAD_MODEL_Z6III) && defined(PAYLOAD_MILESTONE_C)))
 #define PERF_FL0 1
 enum { PERF_VERIFY_MODE=6 };
 extern volatile struct perf_record perf_verify;

@@ -35,7 +35,7 @@ fi
 
 model=z6iii
 if [ "${1:-}" = --model ]; then
-    case "${2:-}" in zr|z8|z6iii|zf|z5ii|z9) model=$2 ;; *) printf '%s\n' 'model must be zr, z8, z6iii, zf, z5ii or z9' >&2; exit 2 ;; esac
+    case "${2:-}" in zr|z8|z6iii|zf|z5ii|z9|z50ii) model=$2 ;; *) printf '%s\n' 'model must be zr, z8, z6iii, zf, z5ii, z9 or z50ii' >&2; exit 2 ;; esac
     shift 2
 elif [ "${1:-}" = z8 ]; then
     model=z8
@@ -46,8 +46,8 @@ PAYLOAD_NAND_HISTORY_QUALIFIED=0
 PAYLOAD_NISI_QUALIFIED=0
 if [ "${1:-}" = --nand-history-trial ]; then
     shift
-    if { [ "$model" != zr ] && [ "$model" != z8 ] && [ "$model" != z6iii ] && [ "$model" != zf ] && [ "$model" != z5ii ] && [ "$model" != z9 ]; } || [ "${1:-}" != --milestone-n ]; then
-        printf '%s\n' '--nand-history-trial requires --model zr|z8|z6iii|zf|z5ii|z9 and --milestone-n' >&2
+    if { [ "$model" != zr ] && [ "$model" != z8 ] && [ "$model" != z6iii ] && [ "$model" != zf ] && [ "$model" != z5ii ] && [ "$model" != z9 ] && [ "$model" != z50ii ]; } || [ "${1:-}" != --milestone-n ]; then
+        printf '%s\n' '--nand-history-trial requires --model zr|z8|z6iii|zf|z5ii|z9|z50ii and --milestone-n' >&2
         exit 2
     fi
     PAYLOAD_NAND_HISTORY_QUALIFIED=1
@@ -58,13 +58,13 @@ if [ "${1:-}" = --milestone-a ] || [ "${1:-}" = --milestone-b5 ]; then
     milestone=${1#--}
     shift
     if [ "$#" -gt 1 ]; then printf '%s\n' 'expected at most one output path' >&2; exit 2; fi
-    case "$model" in zr) define=PAYLOAD_MODEL_ZR; tag=ZR ;; z8) define=PAYLOAD_MODEL_Z8; tag=Z8 ;; z6iii) define=PAYLOAD_MODEL_Z6III; tag=Z6III ;; zf) define=PAYLOAD_MODEL_ZF; tag=ZF ;; z5ii) define=PAYLOAD_MODEL_Z5II; tag=Z5II ;; z9) define=PAYLOAD_MODEL_Z9; tag=Z9 ;; esac
+    case "$model" in zr) define=PAYLOAD_MODEL_ZR; tag=ZR ;; z8) define=PAYLOAD_MODEL_Z8; tag=Z8 ;; z6iii) define=PAYLOAD_MODEL_Z6III; tag=Z6III ;; zf) define=PAYLOAD_MODEL_ZF; tag=ZF ;; z5ii) define=PAYLOAD_MODEL_Z5II; tag=Z5II ;; z9) define=PAYLOAD_MODEL_Z9; tag=Z9 ;; z50ii) define=PAYLOAD_MODEL_Z50II; tag=Z50II ;; esac
     sources=platform
     case "$milestone" in
         milestone-a) CFLAGS="$CFLAGS -DPAYLOAD_MILESTONE_A"; suffix=MILESTONE-A ;;
         milestone-b5)
-            if { [ "$model" != zr ] && [ "$model" != z8 ] && [ "$model" != zf ] && [ "$model" != z5ii ] && [ "$model" != z9 ]; } || [ "${USB_PORTPARAM:-0}" != 0 ]; then
-                printf '%s\n' 'B.5 requires --model zr|z8|zf|z5ii|z9 and USB_PORTPARAM=0' >&2; exit 2
+            if { [ "$model" != zr ] && [ "$model" != z8 ] && [ "$model" != zf ] && [ "$model" != z5ii ] && [ "$model" != z9 ] && [ "$model" != z50ii ]; } || [ "${USB_PORTPARAM:-0}" != 0 ]; then
+                printf '%s\n' 'B.5 requires --model zr|z8|zf|z5ii|z9|z50ii and USB_PORTPARAM=0' >&2; exit 2
             fi
             CFLAGS="$CFLAGS -DPAYLOAD_MILESTONE_B5 -DUSB_ENUM_ONLY -DUSB_PORTPARAM=0"
             sources='usb_enum_main platform memory usb/board usb/dwc3 usb/ep0'
@@ -118,6 +118,7 @@ if [ "${1:-}" = --milestone-c ] || [ "${1:-}" = --milestone-n ]; then
         zf) define=PAYLOAD_MODEL_ZF; tag=ZF; variant=N; base=0x840200000 ;;
         z5ii) define=PAYLOAD_MODEL_Z5II; tag=Z5II; variant=N; base=0x840200000 ;;
         z9) define=PAYLOAD_MODEL_Z9; tag=Z9; variant=N; base=0x840200000 ;;
+        z50ii) define=PAYLOAD_MODEL_Z50II; tag=Z50II; variant=N; base=0x840200000 ;;
     esac
     if [ "$milestone" = --milestone-n ]; then
         variant=N
@@ -186,7 +187,7 @@ elif [ "$profile" = shell ]; then
         sources="$sources cpu_zr"
     fi
     blk_src=nvme_c
-    if [ "$model" = zf ] || [ "$model" = z5ii ]; then blk_src=sd_c; fi
+    if [ "$model" = zf ] || [ "$model" = z5ii ] || [ "$model" = z50ii ]; then blk_src=sd_c; fi
     if { [ "$model" = zr ] || [ "$model" = z8 ]; } && [ "${variant:-}" != N ]; then
         sources="$sources usb/board usb/dwc3 usb/ep0 usb/bulk usb/cdc shell probe crc32 nor $blk_src diskio fatfs/ff fatfs/ffunicode perf"
         if [ "$model" = zr ]; then

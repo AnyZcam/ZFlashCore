@@ -14,6 +14,8 @@
 #define NAND_BUILD_ID "rev43 usb-shell Z5II-milestone-N 2026-12-05"
 #elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z9)
 #define NAND_BUILD_ID "rev43 usb-shell Z9-milestone-N 2026-12-06"
+#elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z50II)
+#define NAND_BUILD_ID "rev43 usb-shell Z50II-milestone-N 2026-12-06"
 #elif defined(PAYLOAD_MILESTONE_N)
 #define NAND_BUILD_ID "rev43 usb-shell ZR-milestone-N 2026-11-13"
 #else

@@ -51,6 +51,8 @@ const FATFS *app_volume(void);
 #define BUILD_ID "rev43 usb-shell Z5II-milestone-C2"
 #elif defined(PAYLOAD_MODEL_Z9)
 #define BUILD_ID "rev43 usb-shell Z9-milestone-C2"
+#elif defined(PAYLOAD_MODEL_Z50II)
+#define BUILD_ID "rev43 usb-shell Z50II-milestone-C2"
 #else
 #define BUILD_ID "rev43 usb-shell ZR-milestone-C2"
 #endif
@@ -1209,7 +1211,7 @@ void shell_boot_info(int fs_result) {
     if (probe_read32(UINT64_C(0x0d15100c),&pdr)==PROBE_OK) {
         d->battery_reason=pdr&4 ? 1 : 2; d->known|=1u<<9;
     }
-    if (probe_read32(UINT64_C(0x0d151058),&pdr)==PROBE_OK) {
+    if (probe_read32((uint64_t)NOR_STRAP_ADDR,&pdr)==PROBE_OK) {
         d->strap=pdr; d->known|=1u<<4;
     }
 #ifndef PAYLOAD_NO_NVME
@@ -1272,7 +1274,7 @@ static INFO_CODE void info_command(const char *arg) {
     }
     info_kvd(IS_NOR_WIN,NOR_BOUND);
     if (d->known&16) {
-        info_kvd(IS_NOR_UNIT,0x10000+((d->strap<<7)&0x10000));
+        info_kvd(IS_NOR_UNIT,0x10000+((d->strap<<NOR_STRAP_SHIFT)&0x10000));
         info_key(IS_STRAP); string("0x"); hex(d->strap,8); info_end();
     } else { info_kv(IS_NOR_UNIT,IS_UNKNOWN); info_kv(IS_STRAP,IS_UNKNOWN); }
     info_kvd(IS_NOR_POISON,d->nor_poison);
@@ -1319,7 +1321,7 @@ static INFO_CODE void info_command(const char *arg) {
     string(" nf_rsn="); decimal(nf_diag.reason);
     string(" nf_stg="); decimal(nf_diag.stage);
 #endif
-#ifdef PAYLOAD_MODEL_Z5II
+#if defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z50II)
     string("\r\nusb_diag=row="); decimal(usb_diag.row);
     string(" fail="); decimal(usb_diag.failure);
     string(" pp="); decimal(usb_diag.portparam);
@@ -1465,7 +1467,7 @@ static void ver_command(const char *arg) {
         string(" SPSel="); decimal(probe_boot.spsel);
         string(" DAIF=0x"); hex(probe_boot.daif, 4);
 #ifdef PAYLOAD_MILESTONE_C
-#if defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
+#if defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II)
         string("\r\nscratch=0x0000000840220000 (0x1000 bytes; no address policy)\r\n");
 #else
         string("\r\nscratch=0x0000000800220000 (0x1000 bytes; no address policy)\r\n");

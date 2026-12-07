@@ -21,6 +21,7 @@ PROFILES = {
     'zf': ('n', 'b5', 'a'),
     'z5ii': ('n', 'b5', 'a'),
     'z9': ('n', 'b5', 'a'),
+    'z50ii': ('n', 'b5', 'a'),
 }
 
 # EXPEED 7 card boot readers clear 64 bytes for the ASCII path ("0:/" + name + NUL).
@@ -180,7 +181,7 @@ def verify_surface(elf_file, image, dev, text_shell, nand_history_trial, model, 
             raise ValueError('packaged Z9 file differs from its 4096-padded linked length or exceeds the linked image limit')
         if raw[linked_len:] != bytes(want_len - linked_len):
             raise ValueError('packaged Z9 4096-byte alignment pad contains non-zero bytes')
-    elif (model in ('zr', 'z8', 'zf', 'z5ii') or (model, profile) == ('z6iii', 'n')) and (
+    elif (model in ('zr', 'z8', 'zf', 'z5ii', 'z50ii') or (model, profile) == ('z6iii', 'n')) and (
             len(raw) != linked_len or
             len(raw) > elf.addr('__sapp_image_limit')):
         raise ValueError(f'packaged {model.upper()} file differs from its linked length or exceeds the linked image limit')
@@ -206,14 +207,14 @@ def verify_surface(elf_file, image, dev, text_shell, nand_history_trial, model, 
     if eg_feeder:
         if elf.addr('__nor_upload_end') - elf.addr('__nor_upload_start') != EG_PROGRAM_BYTES['unit']:
             raise ValueError('unit profile requires exactly one existing NOR staging unit')
-        want_nor_buf = 0x10000 if model in ('z8', 'zf', 'z5ii') else 0x20000
+        want_nor_buf = 0x10000 if model in ('z8', 'zf', 'z5ii', 'z50ii') else 0x20000
         if elf.symbols['nor_upload_buffer']['size'] != want_nor_buf:
             raise ValueError(f'nor_upload_buffer size differs from {model.upper()} NOR_UNIT')
         if installed(elf.addr('probe_eg_store_insn'), 4) != bytes.fromhex('0a4400b8'):
             raise ValueError('EG feeder lacks its marked 32-bit aperture store')
     if ('perf_pull_encode' in elf.symbols) != pull_perf:
         raise ValueError('linked card-pull profiler differs from the selected profile')
-    if model in ('zf', 'z5ii'):
+    if model in ('zf', 'z5ii', 'z50ii'):
         if 'sd_init_after_asm' not in elf.symbols or 'nvme_init_after_asm' in elf.symbols:
             raise ValueError(f'{model.upper()} image must link sd_c and exclude nvme_c')
         if elf.addr('__sd_adma_end') - elf.addr('__sd_adma_start') > 0x1000:
@@ -249,7 +250,7 @@ def verify_surface(elf_file, image, dev, text_shell, nand_history_trial, model, 
         missing = smp_worker - elf.symbols.keys()
         if missing:
             raise ValueError(f'{model} Milestone N missing SMP worker symbols: {sorted(missing)}')
-        want_ring = 4 * (0x10000 if model in ('z8', 'zf', 'z5ii') else 0x20000)
+        want_ring = 4 * (0x10000 if model in ('z8', 'zf', 'z5ii', 'z50ii') else 0x20000)
         if elf.symbols['flash_eg_ring_buf']['size'] != want_ring:
             raise ValueError(f'{model} flash_eg_ring_buf size mismatch')
         if elf.addr('__cpu1_stack_top') - elf.addr('__cpu1_stack_bottom') != 0x4000:
@@ -307,7 +308,7 @@ def verify_surface(elf_file, image, dev, text_shell, nand_history_trial, model, 
         want_git = bytes.fromhex(build_meta['git_commit']) if build_meta['git_commit'] else bytes(20)
         want_inp = bytes.fromhex(build_meta['inputs_sha256']) if build_meta['inputs_sha256'] else bytes(32)
         want_utc = build_meta['build_utc'].encode('ascii')
-        want_model = {'zr': b'ZR', 'z8': b'Z8', 'z6iii': b'Z6III', 'zf': b'Zf', 'z5ii': b'Z5II', 'z9': b'Z9'}[model]
+        want_model = {'zr': b'ZR', 'z8': b'Z8', 'z6iii': b'Z6III', 'zf': b'Zf', 'z5ii': b'Z5II', 'z9': b'Z9', 'z50ii': b'Z50II'}[model]
         if (schema != 1 or flags != want_flags or prof_id != want_prof or r0 != 0 or r1 != 0 or
                 epoch != build_meta['build_utc_epoch'] or
                 ident[16:36] != want_git or ident[36:68] != want_inp or
@@ -323,7 +324,7 @@ def main():
     parser.add_argument('--model', required=True, choices=PROFILES)
     parser.add_argument('--name', default='', help='extra image tag, e.g. ICACHE')
     parser.add_argument('--milestone', '--profile', choices=['n', 'c', 'a', 'b5', 'shell', 'usb', 'fatfs'],
-                        help='defaults to N on ZR/Z8/Z6III/Zf/Z5II/Z9')
+                        help='defaults to N on ZR/Z8/Z6III/Zf/Z5II/Z9/Z50II')
     parser.add_argument('--dev-extract', action='store_true', help='build the full developer command surface')
     parser.add_argument('--eg-perf', choices=EG_PROGRAM_BYTES,
                         help='time ZR scratch EG programming in 256-byte, 2 KiB or whole-unit sessions')
@@ -332,7 +333,7 @@ def main():
     parser.add_argument('--pull-service-trial', action='store_true',
                         help='retain the POLL tag on a profiled build (RET1 is standard on ZR-N developer card pull)')
     parser.add_argument('--nand-history-trial', action='store_true',
-                        help='enable NAND-backed NOR patch/revert for the ZR, Z8, Z6III, Zf, Z5II, or Z9 milestone-N trial')
+                        help='enable NAND-backed NOR patch/revert for the ZR, Z8, Z6III, Zf, Z5II, Z9, or Z50II milestone-N trial')
     parser.add_argument('--text-shell', action=argparse.BooleanOptionalAction, default=False,
                         help='start shell profiles at the legacy CDC text prompt (default: SAP1 HELLO)')
     parser.add_argument('--flash-scratch-trial', action='store_true',

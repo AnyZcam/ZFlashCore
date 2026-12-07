@@ -6,7 +6,7 @@
 typedef uint32_t u32;
 typedef uint64_t u64;
 
-/* Nikon Zf (Slot 1) / Z5II (Slot 1) F_SDH30 SDHCI 3.0 controller (verified from loader-3.01.bin & loader-1.10.bin). */
+/* Nikon Zf (Slot 1) / Z5II (Slot 1) / Z50II (single SD slot) F_SDH30 SDHCI 3.0 controller (verified from loader-3.01.bin, loader-1.10.bin & loader-1.03.bin). */
 #define SD_BASE          UINT64_C(0x17820000)
 #define SD_EXS_CD        UINT64_C(0x17a0000c) /* bit 0 active-low: 0=present, 1=absent */
 #define SD_GPIO_PWR      UINT64_C(0x0d151048) /* GPIO18.4: 0x100000=OFF, 0x100010=ON */

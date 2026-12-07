@@ -52,7 +52,7 @@ static int fault(uint32_t address,int write) {
 }
 int nor_hw_read(uint32_t address,uint32_t *value) {
     assert(!(address&3)); if (fault(address,0)) return 1;
-    if (address==0x0d151058) { *value=model_geometry==0x20000 ? 512 : 0; }
+    if (address==NOR_STRAP_ADDR) { *value=model_geometry==0x20000 ? (1u << (16u - NOR_STRAP_SHIFT)) : 0; }
     else if (model_full_read_pattern && address>=NOR_BASE && address<=NOR_BASE+NOR_BOUND-4) {
         *value=((address-NOR_BASE)/4)*UINT32_C(2654435761)^UINT32_C(0xa5c35a3c);
         ++model_array_reads; return 0;

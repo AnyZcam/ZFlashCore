@@ -9,8 +9,8 @@ SOURCE = HERE / 'nvme_bringup.S'
 EXPECTED = '7c8774f81763aedc07348671f68e40027e49c35246a72adfaa97e5b05c67603a'
 build = HERE / (sys.argv[1] if len(sys.argv) > 1 else 'build')
 build.mkdir(exist_ok=True)
-if '--zf' in sys.argv[2:] or '--z5ii' in sys.argv[2:]:
-    sd_model = 'z5ii' if '--z5ii' in sys.argv[2:] else 'zf'
+if '--zf' in sys.argv[2:] or '--z5ii' in sys.argv[2:] or '--z50ii' in sys.argv[2:]:
+    sd_model = 'z50ii' if '--z50ii' in sys.argv[2:] else 'z5ii' if '--z5ii' in sys.argv[2:] else 'zf'
     zf_src = HERE / 'zf_bringup.S'
     out = zf_src.read_bytes()
     (build / 'bringup.S').write_bytes(out)

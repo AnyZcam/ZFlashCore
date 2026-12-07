@@ -103,8 +103,8 @@ _Static_assert(NOR_BOOT_END % NOR_UNIT == 0 && NOR_EG_END % NOR_UNIT == 0 &&
  * first so nor_danger_label() returns the exact sub-region label; nor_danger()
  * matches any entry covering `unit` (and fails closed above NOR_BOUND). */
 static const struct nor_protected_range nor_protected_ranges[] = {
-#if defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II)
-    /* Z8 / Zf / Z5II (64 KiB units, 2048 total):
+#if defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z50II)
+    /* Z8 / Zf / Z5II / Z50II (64 KiB units, 2048 total):
      *   0..21      R00/R01 bootloader & DRAM training save (u14..15)
      *   22..1431   R02 EG/MAIN writable window [0x0160000, 0x5980000)
      *   1432..2047 SNOR_USER calibration/identity/settings/logs tail */
@@ -390,9 +390,9 @@ int nor_stat(void) {
     int r=read_reg(0x90,&nor_diag.last_command);
     if (!r) r=read_reg(0x70,&nor_diag.last_transfer);
     uint32_t strap;
-    if (!r && nor_hw_read(0x0d151058,&strap)) r=NOR_BUS;
+    if (!r && nor_hw_read(NOR_STRAP_ADDR,&strap)) r=NOR_BUS;
     if (r) return finish(r,0);
-    nor_diag.geometry=0x10000+((strap<<7)&0x10000); /* FACT B124/125. */
+    nor_diag.geometry=0x10000+((strap<<NOR_STRAP_SHIFT)&0x10000); /* FACT B124/125 / Z50II PDR9.6. */
     if (nor_diag.poisoned) return NOR_OK;
     r=begin(); if (r) return r;
     unsigned budget=NOR_CMD_SLICES;
@@ -569,8 +569,8 @@ static int erase_unit(uint32_t unit, int verify_here) {
     if (unit>=NOR_BOUND/NOR_UNIT) return NOR_ARGUMENT;
     int r=begin(); if (r) return r;
     uint32_t strap;
-    if (nor_hw_read(0x0d151058,&strap)) return finish(NOR_BUS,0);
-    nor_diag.geometry=0x10000+((strap<<7)&0x10000);
+    if (nor_hw_read(NOR_STRAP_ADDR,&strap)) return finish(NOR_BUS,0);
+    nor_diag.geometry=0x10000+((strap<<NOR_STRAP_SHIFT)&0x10000);
     if (nor_diag.geometry > NOR_UNIT || (NOR_UNIT % nor_diag.geometry) != 0)
         return finish(NOR_ARGUMENT, 0);
     uint32_t first=unit*NOR_UNIT, end=first+NOR_UNIT;

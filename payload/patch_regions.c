@@ -1,7 +1,7 @@
 #include "sappatch.h"
 #include "model_profile.h"
 /* Digests cover the encoded package and the installed bytes (member CRC16 excluded). */
-#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
+#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II)
 static const struct patch_identity device_identity = {
     PAYLOAD_VENDOR_NAME,
     PAYLOAD_MODEL_NAME,
@@ -15,6 +15,8 @@ static const struct patch_identity device_identity = {
     0x0001000au
 #elif defined(PAYLOAD_MODEL_Z9)
     0x0005001eu
+#elif defined(PAYLOAD_MODEL_Z50II)
+    0x00010003u
 #else
     0x00020000u
 #endif
@@ -77,6 +79,20 @@ static const struct patch_region regions[] = {
      "\xc2\xb1\xda\x94\xaf\xbe\x3b\xf0\x0a",
      "\x42\x5f\x76\x21\xfe\x54\xda\x5d\xd4\x26\xbc\xbd\x9c\x0e\x72\x0e\xa7\xa7\x59\x45\x83\x4f\x05"
      "\x68\x94\xa4\x49\x99\x8c\xca\x64\xd5"},
+#elif defined(PAYLOAD_MODEL_Z50II)
+    /* NOTE: unit_size 0x10000 is provisional fail-closed 64 KiB; lock to
+     * 0x10000 (PDR9.6=0, c8:68:1b) or 0x20000 (PDR9.6=1, 2c:5b:1b) after
+     * Session 1 live nor-id. */
+    {PAYLOAD_VENDOR_NAME, "Z50II", PATCH_EG, 0x00010003, 0x160000, 0x4c4f975, 0x10000,
+     "\x4e\xe8\x1d\xf3\x62\x1c\x13\xb3\x18\x48\xa4\x43\x70\xf2\x35\x31\xe5\x87\x30\x02\x72\xd1\x10"
+     "\x9b\x3e\xe5\xcc\x95\xf9\x13\x51\x1f",
+     "\x82\x4b\x1c\xfb\xac\xa5\x8e\x29\x35\x1b\xf9\x97\xeb\x38\x5b\xc0\x4e\xb8\x4d\xa8\x00\x60\x74"
+     "\x96\x8d\xff\x57\x64\xdd\x7e\xf7\xa8"},
+    {PAYLOAD_VENDOR_NAME, "Z50II", PATCH_NISI, 0x00010003, 0x0, 0x1a1c800, 0x800,
+     "\x4e\xe8\x1d\xf3\x62\x1c\x13\xb3\x18\x48\xa4\x43\x70\xf2\x35\x31\xe5\x87\x30\x02\x72\xd1\x10"
+     "\x9b\x3e\xe5\xcc\x95\xf9\x13\x51\x1f",
+     "\x6e\xd5\xd8\xce\xb3\x98\x29\x0c\x82\xb4\x15\x28\xf4\xf2\xcf\x67\x03\x30\xcb\x72\xde\xd0\x00"
+     "\xd8\xf6\x1a\xae\xdf\x96\x3f\x56\x43"},
 #else
     {PAYLOAD_VENDOR_NAME, "Z6III", PATCH_EG, 0x00020000, 0x160000, 0x54b719d, 0x20000,
      "\xb5\xc0\x83\x35\xdc\x79\xd3\xd3\x6d\x7b\xad\x09\x76\x43\x41\x34\xdb\x8c\xe1\x60\x88\x6d\x1c"
@@ -92,14 +108,14 @@ static const struct patch_region regions[] = {
 };
 #endif
 const struct patch_identity *patch_device_identity(void) {
-#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
+#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II)
     return &device_identity;
 #else
     return 0;
 #endif
 }
 const struct patch_region *patch_find_region(uint32_t id, uint32_t firmware) {
-#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
+#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II)
     for (unsigned i = 0; i < sizeof regions / sizeof *regions; ++i)
         if (regions[i].id == id && regions[i].firmware == firmware)
             return &regions[i];

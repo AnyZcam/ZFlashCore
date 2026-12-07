@@ -445,7 +445,7 @@ void client_card_upload(const char *name,uint32_t size,const uint8_t sha[32]) {
     w.armed=1;
 #endif
 }
-#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
+#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II)
 static void print_size(unsigned n) {
     char s[11], *p=s+sizeof s-1;
     *p=0;
@@ -530,6 +530,8 @@ static void package_step(void) {
         result=update_plan_open(p,&file,UPDATE_Z5II);
 #elif defined(PAYLOAD_MODEL_Z9)
         result=update_plan_open(p,&file,UPDATE_Z9);
+#elif defined(PAYLOAD_MODEL_Z50II)
+        result=update_plan_open(p,&file,UPDATE_Z50II);
 #else
         result=update_plan_open(p,&file,UPDATE_Z6III);
 #endif
@@ -652,7 +654,7 @@ void client_card_hash(const char *name) {
 void client_card_step(void) {
     uint8_t c;
     if (phase!=DRAIN && whiteboard_cancelled()) { cancel_request(); return; }
-#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9)
+#if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II)
     if (phase>=PACKAGE_OPEN && phase<=PACKAGE_REPORT) {
         patch_control_point();
         if (!cdc_connected() || cdc_generation()!=whiteboard_get()->origin_gen) { client_card_cancel(); return; }

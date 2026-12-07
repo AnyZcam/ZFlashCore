@@ -86,7 +86,8 @@ static unsigned member_role(const uint8_t *s,enum update_model model) {
     unsigned n=0;
     while (n<16 && s[n]) ++n;
     if (!filled(s+n,16-n,0)) return UPDATE_ROLES;
-    if (n==15 && !memcmp(s,model==UPDATE_ZR ? "_tps00_" : "_tpj01_",7) && !memcmp(s+11,".bin",4)) {
+    const char *touch = model==UPDATE_ZR ? "_tps00_" : model==UPDATE_Z50II ? "_tpt01_" : "_tpj01_";
+    if (n==15 && !memcmp(s,touch,7) && !memcmp(s+11,".bin",4)) {
         for (unsigned i=7;i<11;++i) if (s[i]<'0' || s[i]>'9') return UPDATE_ROLES;
         return UPDATE_TOUCH;
     }
@@ -94,7 +95,7 @@ static unsigned member_role(const uint8_t *s,enum update_model model) {
         for (unsigned i=7;i<11;++i) if (s[i]<'0' || s[i]>'9') return UPDATE_ROLES;
         return UPDATE_GPS;
     }
-    const char *plat = model==UPDATE_ZR ? "2210_" : model==UPDATE_Z8 ? "2070_" : model==UPDATE_ZF ? "2110_" : model==UPDATE_Z5II ? "2270_" : model==UPDATE_Z9 ? "1990_" : "2010_";
+    const char *plat = model==UPDATE_ZR ? "2210_" : model==UPDATE_Z8 ? "2070_" : model==UPDATE_ZF ? "2110_" : model==UPDATE_Z5II ? "2270_" : model==UPDATE_Z9 ? "1990_" : model==UPDATE_Z50II ? "2295_" : "2010_";
     if (n!=(model==UPDATE_ZR ? 15u : 16u) || memcmp(s+2,plat,5) ||
         memcmp(s+13,model==UPDATE_ZR ? ".b" : ".bi",n-13)) return UPDATE_ROLES;
     for (unsigned i=7;i<13;++i) if (!alnum(s[i])) return UPDATE_ROLES;
@@ -110,11 +111,11 @@ static uint64_t aligned(uint64_t n,enum update_model model) {
 enum update_result update_plan_open(struct update_plan *p,const struct patch_reader *file,enum update_model model) {
     uint8_t header[HEADER+ENTRY*UPDATE_ROLES];
     memset(p,0,sizeof *p);
-    if ((model!=UPDATE_ZR && model!=UPDATE_Z8 && model!=UPDATE_Z6III && model!=UPDATE_ZF && model!=UPDATE_Z5II && model!=UPDATE_Z9) || file->size<HEADER+ENTRY+TRAILER || file->size>UINT32_MAX)
+    if ((model!=UPDATE_ZR && model!=UPDATE_Z8 && model!=UPDATE_Z6III && model!=UPDATE_ZF && model!=UPDATE_Z5II && model!=UPDATE_Z9 && model!=UPDATE_Z50II) || file->size<HEADER+ENTRY+TRAILER || file->size>UINT32_MAX)
         return UPDATE_DIRECTORY;
     if (file->read(file->context,0,header,LABEL)) return UPDATE_IO;
     if (!filled(header,LABEL,' ')) {
-        p->origin=(model==UPDATE_ZR || model==UPDATE_Z6III || model==UPDATE_ZF || model==UPDATE_Z5II) ? 0x260 : 0x20;
+        p->origin=(model==UPDATE_ZR || model==UPDATE_Z6III || model==UPDATE_ZF || model==UPDATE_Z5II || model==UPDATE_Z50II) ? 0x260 : 0x20;
         if (file->size<p->origin+HEADER+ENTRY+TRAILER) return UPDATE_DIRECTORY;
         if (file->read(file->context,p->origin,header,LABEL)) return UPDATE_IO;
         if (!filled(header,LABEL,' ')) return UPDATE_DIRECTORY;

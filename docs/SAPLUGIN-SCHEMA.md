@@ -254,6 +254,8 @@ Embedded member rules (`payload/patch_bundle.c`):
 | `Z5II` | `Nikon` | `0x0001000a` (C1.10) | `PATCH_NISI` (`2`) | `0x00000000` | `27,379,712` (`0x1a1c800`) | `0x800` (2 KiB) | `953fa91c76cc8376e84eaecf8a90dd557c6325fa2038c77e9e3dd71b608d04bf` |
 | `Z9` | `Nikon` | `0x0005001e` (C5.30) | `PATCH_EG` (`1`) | `0x00160000` | `81,823,629` (`0x4e0878d`) | `0x20000` (128 KiB) | `e65e4726c34ea60716ec6c74f18dd502c7d194faa2247cacc0a33e344721add7` |
 | `Z9` | `Nikon` | `0x0005001e` (C5.30) | `PATCH_NISI` (`2`) | `0x00000000` | `17,940,480` (`0x111c000`) | `0x800` (2 KiB) | `425f7621fe54da5dd426bcbd9c0e720ea7a75945834f056894a449998cca64d5` |
+| `Z50II` | `Nikon` | `0x00010003` (C1.03) | `PATCH_EG` (`1`) | `0x00160000` | `80,017,781` (`0x4c4f975`) | `0x10000` (64 KiB) | `824b1cfbaca58e29351bf997eb385bc04eb84da8006074968dff5764dd7ef7a8` |
+| `Z50II` | `Nikon` | `0x00010003` (C1.03) | `PATCH_NISI` (`2`) | `0x00000000` | `27,379,712` (`0x1a1c800`) | `0x800` (2 KiB) | `6ed5d8ceb398290c82b41528f4f2cf670330cb72ded000d8f61aaedf963f5643` |
 
 ### 4.3 Compatibility Model IDs (`patch_model_compat_id`)
 
