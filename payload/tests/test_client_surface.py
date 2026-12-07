@@ -37,8 +37,7 @@ class CardOperations:
         subprocess.run(compiler+["-o",str(lib)],cwd=P,check=True)
         cls.d=C.CDLL(str(lib)); cls.d.fixture_request.restype=C.c_char_p
         qualified=Path(cls.tmp.name)/"client-n.so"
-        mutation_profile=getattr(cls,"mutation_profile",("-DPAYLOAD_NAND_HISTORY_QUALIFIED=1",
-                                                         "-DPAYLOAD_NISI_QUALIFIED=1"))
+        mutation_profile=getattr(cls,"mutation_profile",())
         subprocess.run(compiler+["-DPAYLOAD_MILESTONE_N",*mutation_profile,"history_mixed.c","nand_history.c",
                        "client_flash_file.c","client_flash_seq.c",
                        "-o",str(qualified)],cwd=P,check=True)

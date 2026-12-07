@@ -18,20 +18,12 @@
 #else
 #define SAPP_ZR_POWEROFF 0
 #endif
-/* Camera builds default both write gates off. The ZR and Z8 milestone-N NOR
- * trials enable NAND history. NISI target writes require separate qualification. */
-#ifndef PAYLOAD_NAND_HISTORY_QUALIFIED
-#define PAYLOAD_NAND_HISTORY_QUALIFIED 0
-#endif
-#ifndef PAYLOAD_NISI_QUALIFIED
-#define PAYLOAD_NISI_QUALIFIED 0
-#endif
 #if defined(PAYLOAD_MILESTONE_N) && !defined(PAYLOAD_NOR_READONLY)
-#define SAPP_HISTORY_MUTATION PAYLOAD_NAND_HISTORY_QUALIFIED
+#define SAPP_HISTORY_MUTATION 1
 #else
 #define SAPP_HISTORY_MUTATION 0
 #endif
-#define SAPP_NISI_MUTATION (SAPP_HISTORY_MUTATION && PAYLOAD_NISI_QUALIFIED)
+#define SAPP_NISI_MUTATION SAPP_HISTORY_MUTATION
 #ifndef PAYLOAD_FLASH_SCRATCH_TRIAL
 #define PAYLOAD_FLASH_SCRATCH_TRIAL 0
 #endif

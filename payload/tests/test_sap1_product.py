@@ -363,7 +363,7 @@ class Product(unittest.TestCase):
         marker=surface.patch()
         self.d.fixture_put(b"0:/marker.spt",marker,len(marker))
         self.run_patch(0x15,b"marker.spt")
-        expected=[line.replace("revertable=yes","revertable=no") for line in self.history()]
+        expected=list(self.history())
         self.readonly.fixture_targets_reset()
         for copy,lpn in enumerate((0xa740,0xd73f)):
             page=C.create_string_buffer(2048)

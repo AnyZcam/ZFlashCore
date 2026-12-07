@@ -8,7 +8,7 @@ model=-DPAYLOAD_MODEL_Z6III
 binary=build-shell/tests/shell
 log=build-shell/offline-test.log
 if [ "${1:-}" = --sap1-dev-tests ]; then
-    model='-DPAYLOAD_MODEL_ZR -DPAYLOAD_MILESTONE_N -DPAYLOAD_NAND_HISTORY_QUALIFIED=1'
+    model='-DPAYLOAD_MODEL_ZR -DPAYLOAD_MILESTONE_N'
     extra='-DPAYLOAD_SAP1=1 -DPAYLOAD_TEXT_SHELL=0 client_framed.c client_framed_dispatch.c client_dev.c nand_history.c history_mixed.c client_flash_file.c client_flash_seq.c -Wl,--wrap=nor_stream_crc_read'
     binary=build-shell/tests/sap1-dev
     log=build-shell/sap1-dev.log

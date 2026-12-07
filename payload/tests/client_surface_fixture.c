@@ -325,9 +325,9 @@ const struct patch_region *__wrap_patch_find_region(uint32_t id,uint32_t fw) {
             patch_digest(full_eg,sizeof full_eg,fake_eg.stock);
         }
     }
-    if (id==PATCH_EG && fake_eg.firmware==fw) return &fake_eg;
+    if (id==PATCH_EG && fake_eg.firmware) return &fake_eg;
 #if defined(PAYLOAD_MILESTONE_N) && !PAYLOAD_FLASH_SCRATCH_TRIAL
-    if (id==PATCH_NISI && fake_nisi.firmware==fw) return &fake_nisi;
+    if (id==PATCH_NISI && fake_nisi.firmware) return &fake_nisi;
 #endif
     return __real_patch_find_region(id,fw);
 }

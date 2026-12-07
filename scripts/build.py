@@ -160,7 +160,7 @@ def stage_eg_perf(work, mode):
                        cwd=work, check=True)
 
 
-def verify_surface(elf_file, image, dev, text_shell, nand_history_trial, model, profile, flash_scratch_trial, wcid,
+def verify_surface(elf_file, image, dev, text_shell, mutation_policy, model, profile, flash_scratch_trial, wcid,
                    pull_perf=False, pull_return_service=False, eg_unit=False, build_meta=None):
     # Use the same ELF reader as the carrier packer. Verify published names,
     # IDs, flags and pointers at their actual addresses in the packaged BIN.
@@ -257,7 +257,7 @@ def verify_surface(elf_file, image, dev, text_shell, nand_history_trial, model, 
             raise ValueError(f'{model} .cpu1_stack size must be 16 KiB')
     elif {'flash_eg_ring_buf', 'cpu_dispatch_core1'} & elf.symbols.keys():
         raise ValueError(f'{model} {profile} must not link Milestone N SMP worker symbols')
-    if cap != b'SAPPCAP'+bytes((1, int(dev), int(text_shell), int(nand_history_trial), 5)):
+    if cap != b'SAPPCAP'+bytes((1, int(dev), int(text_shell), int(mutation_policy), 5)):
         raise ValueError('compiled capability mismatch')
     table = elf.symbols['client_ops']
     names = []
@@ -332,8 +332,6 @@ def main():
     parser.add_argument('--pull-perf', action='store_true', help='append stage timings to developer SAP1 card-pull FIN')
     parser.add_argument('--pull-service-trial', action='store_true',
                         help='retain the POLL tag on a profiled build (RET1 is standard on ZR-N developer card pull)')
-    parser.add_argument('--nand-history-trial', action='store_true',
-                        help='enable NAND-backed NOR patch/revert for the ZR, Z8, Z6III, Zf, Z5II, Z9, or Z50II milestone-N trial')
     parser.add_argument('--text-shell', action=argparse.BooleanOptionalAction, default=False,
                         help='start shell profiles at the legacy CDC text prompt (default: SAP1 HELLO)')
     parser.add_argument('--flash-scratch-trial', action='store_true',
@@ -344,8 +342,6 @@ def main():
     profile = args.milestone or profiles[0]
     if profile not in profiles:
         parser.error(f'{model} supports {", ".join(profiles)}')
-    if args.nand_history_trial and profile != 'n':
-        parser.error('--nand-history-trial requires --profile n')
     if args.flash_scratch_trial and (model, profile) != ('zr', 'n'):
         parser.error('--flash-scratch-trial requires --model zr --profile n')
 
@@ -377,9 +373,6 @@ def main():
     dev_tok = '-DEV' if args.dev_extract else ''
     var_tok = '-' + variant if profile != profiles[0] else ''
     rest = ''
-    if args.nand_history_trial:
-        flags.insert(0, '--nand-history-trial')
-        rest += '-HISTTRIAL'
     if args.flash_scratch_trial:
         rest += '-FLASHTRIAL'
     if app and args.text_shell:
@@ -422,8 +415,6 @@ def main():
         env = dict(os.environ, USB_PORTPARAM='0', PYTHONDONTWRITEBYTECODE='1',
                    PAYLOAD_USB_WCID=str(int(args.wcid)),
                    PAYLOAD_FLASH_SCRATCH_TRIAL=str(int(args.flash_scratch_trial)),
-                   PAYLOAD_NAND_HISTORY_QUALIFIED=str(int(args.nand_history_trial)),
-                   PAYLOAD_NISI_QUALIFIED='0',
                    PAYLOAD_DEV_EXTRACT=str(int(args.dev_extract)), PAYLOAD_TEXT_SHELL=str(int(args.text_shell)))
         git_commit, git_dirty = git_state
         utc_epoch, utc_iso = build_utc_now()
@@ -471,8 +462,7 @@ def main():
             )
         caps = dict(PAYLOAD_DEV_EXTRACT=int(args.dev_extract), PAYLOAD_TEXT_SHELL=int(args.text_shell),
                     PAYLOAD_USB_WCID=int(args.wcid),
-                    PAYLOAD_FLASH_SCRATCH_TRIAL=int(args.flash_scratch_trial),
-                    PAYLOAD_NAND_HISTORY_QUALIFIED=int(args.nand_history_trial), PAYLOAD_NISI_QUALIFIED=0)
+                    PAYLOAD_FLASH_SCRATCH_TRIAL=int(args.flash_scratch_trial))
         if args.dev_extract and (model, profile) == ('zr', 'n'):
             caps['SAPP_ZR_POWEROFF'] = 1
         if args.pull_perf:
@@ -490,7 +480,7 @@ def main():
                           build_utc=utc_iso, build_utc_epoch=utc_epoch,
                           build_tag=build_tag, inputs_sha256=identity)
         public_ops, backends, framed_ops = verify_surface(dest/'payload.elf', out/image, args.dev_extract,
-                                              args.text_shell, args.nand_history_trial, model, profile,
+                                              args.text_shell, 3 if profile == 'n' else 0, model, profile,
                                               args.flash_scratch_trial, args.wcid, args.pull_perf,
                                               pull_return_service, args.eg_perf=='unit',
                                               build_meta=build_meta) if app else ([], [], [])

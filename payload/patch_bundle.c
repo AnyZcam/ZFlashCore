@@ -92,7 +92,7 @@ int patch_bundle_metadata_check(struct patch_bundle *b, const struct patch_reade
         !patch_id_string_valid(h.model, sizeof h.model))
         return PATCH_FORMAT;
     if (!device || memcmp(h.vendor, device->vendor, sizeof h.vendor) ||
-        memcmp(h.model, device->model, sizeof h.model) || h.firmware != device->firmware)
+        memcmp(h.model, device->model, sizeof h.model))
         return PATCH_TARGET;
     uint64_t at = sizeof h + (uint64_t)h.count * sizeof(struct patch_entry);
     if (at > h.bytes) return PATCH_FORMAT;

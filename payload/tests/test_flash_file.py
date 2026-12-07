@@ -416,7 +416,7 @@ const struct patch_region *__real_patch_find_region(uint32_t id, uint32_t fw);
 const struct patch_region *__wrap_patch_find_region(uint32_t id, uint32_t fw) {
     if (use_spy_regions) {
         for (unsigned i = 0; i < 2; ++i)
-            if (spy_regions[i].id == id && spy_regions[i].firmware == fw)
+            if (spy_regions[i].id == id)
                 return &spy_regions[i];
         return NULL;
     }
@@ -625,7 +625,6 @@ def build_fixture(tmp_dir, with_trial=False, model="zr"):
         "cc", "-fPIC", "-shared", "-O2", "-Wall", "-Wextra", "-Werror", "-std=gnu11",
         "-DUSB_HOST_TEST", "-DUSB_SHELL", model_def, "-DPAYLOAD_MILESTONE_N",
         "-DPAYLOAD_SAP1=1", "-DPAYLOAD_TEXT_SHELL=0",
-        "-DPAYLOAD_NAND_HISTORY_QUALIFIED=1", "-DPAYLOAD_NISI_QUALIFIED=1",
         f"-DPAYLOAD_FLASH_SCRATCH_TRIAL={1 if with_trial else 0}",
         "-DPAYLOAD_FLASH_FILE=1",
         "-include", "shell_ffconf.h", "-I.", "-Ifatfs",
@@ -1522,12 +1521,12 @@ class FlashFileTest(unittest.TestCase):
         li_member = package(li_stock, [(k * LPAGE + 4, f"LI-{k}".encode()) for k in range(4)], NISI)
         self.put(b"p3_ok.zplugin", make_bundle(eg_member, li_member))
 
-        # (A) Explicit metadata gate rejects wrong vendor, wrong model, or wrong firmware
-        # before any target read or write.
+        # (A) Explicit metadata gate rejects wrong vendor or wrong model
+        # before any target read or write. A different declared firmware is
+        # accepted and verified against the region's pinned bytes.
         for fname, bad_blob in (
             (b"p3_badven.spt", package(eg_stock, [(8, b"EG-UNIT0")], EG, vendor="Canon")),
             (b"p3_badmod.spt", package(eg_stock, [(8, b"EG-UNIT0")], EG, model="Z6III")),
-            (b"p3_badfw.spt", package(eg_stock, [(8, b"EG-UNIT0")], EG, fw=0x0001000B)),
         ):
             self.put(fname, bad_blob)
             self.dll.fixture_clear_spy_counts()
@@ -1536,6 +1535,13 @@ class FlashFileTest(unittest.TestCase):
             self.assertEqual(self.count("shared_nor_reads").value, 0)
             self.assertEqual(self.count("shared_nor_crc_reads").value, 0)
             self.assertEqual(self.count("mutations").value, 0)
+
+        self.put(b"p3_altfw.spt", package(eg_stock, [(8, b"EG-UNIT0")], EG, fw=0x0001000B))
+        self.dll.fixture_clear_spy_counts()
+        fw_meta = self.terminal(self.send(0x14, b"p3_altfw.spt"), 0)
+        self.assertIn(b'PLUGIN metadata=ok vendor="Nikon" model="ZR" firmware=0001000b', fw_meta)
+        self.assertIn(b"DONE PLUGIN CHECK", fw_meta)
+        self.assertEqual(self.count("mutations").value, 0)
 
         # (B) Parallel Apply: capture live mid-exec EP0 view-3 snapshots during concurrent writes!
         self.dll.fixture_clear_spy_counts()
@@ -1853,10 +1859,10 @@ class Z8FlashFileTest(unittest.TestCase):
         li_stock = li0 + bytes(LPAGE) + li2 + bytes(LPAGE)
         self.dll.fixture_setup_spy_regions(self.FW_Z8)
 
-        # Gate 0 rejects ZR plugin and wrong-firmware Z8 plugin with zero reads/mutations.
+        # Gate 0 rejects cross-vendor/cross-model plugins; a different declared
+        # firmware is accepted and verified against the region's pinned bytes.
         for fname, blob in (
             (b"zr_wrong.spt", package(eg_stock, [(8, b"NOPE")], EG, model="ZR", fw=ZR_FW)),
-            (b"z8_badfw.spt", package(eg_stock, [(8, b"NOPE")], EG, model="Z8", fw=self.FW_Z8 + 1)),
             (b"bad_vend.spt", package(eg_stock, [(8, b"NOPE")], EG, vendor="Canon", model="Z8", fw=self.FW_Z8)),
         ):
             self.put(fname, blob)
@@ -1865,6 +1871,13 @@ class Z8FlashFileTest(unittest.TestCase):
             self.assertIn(b"PLUGIN metadata=fail error=target", err)
             self.assertEqual(self.count("shared_nor_reads").value, 0)
             self.assertEqual(self.count("mutations").value, 0)
+
+        self.put(b"z8_altfw.spt", package(eg_stock, [(8, b"NOPE")], EG, model="Z8", fw=self.FW_Z8 + 1))
+        self.dll.fixture_clear_spy_counts()
+        fw_ok = self.terminal(self.send(0x14, b"z8_altfw.spt"), 0)
+        self.assertIn(b'PLUGIN metadata=ok vendor="Nikon" model="Z8"', fw_ok)
+        self.assertIn(b"DONE PLUGIN CHECK", fw_ok)
+        self.assertEqual(self.count("mutations").value, 0)
 
         eg_mem = package(eg_stock, [(16, b"Z8-PATCH-U22"), (u + 24, b"Z8-PATCH-U23")],
                          EG, model="Z8", fw=self.FW_Z8)
@@ -2071,7 +2084,6 @@ class Z6IIIFlashFileTest(unittest.TestCase):
         for fname, blob in (
             (b"zr_wrong.spt", package(eg_stock, [(8, b"NOPE")], EG, model="ZR", fw=ZR_FW)),
             (b"z8_wrong.spt", package(eg_stock, [(8, b"NOPE")], EG, model="Z8", fw=0x0003000B)),
-            (b"z6_badfw.spt", package(eg_stock, [(8, b"NOPE")], EG, model="Z6III", fw=self.FW_Z6 + 1)),
         ):
             self.put(fname, blob)
             self.dll.fixture_clear_spy_counts()
@@ -2079,6 +2091,13 @@ class Z6IIIFlashFileTest(unittest.TestCase):
             self.assertIn(b"PLUGIN metadata=fail error=target", err)
             self.assertEqual(self.count("shared_nor_reads").value, 0)
             self.assertEqual(self.count("mutations").value, 0)
+
+        self.put(b"z6_altfw.spt", package(eg_stock, [(8, b"NOPE")], EG, model="Z6III", fw=self.FW_Z6 + 1))
+        self.dll.fixture_clear_spy_counts()
+        fw_ok = self.terminal(self.send(0x14, b"z6_altfw.spt"), 0)
+        self.assertIn(b'PLUGIN metadata=ok vendor="Nikon" model="Z6III"', fw_ok)
+        self.assertIn(b"DONE PLUGIN CHECK", fw_ok)
+        self.assertEqual(self.count("mutations").value, 0)
 
         eg_mem = package(eg_stock, [(16, b"Z6-PATCH-U11"), (u + 24, b"Z6-PATCH-U12")],
                          EG, model="Z6III", fw=self.FW_Z6)

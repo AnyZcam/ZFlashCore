@@ -43,9 +43,7 @@ def identity(model=None):
     inputs.update(PAYLOAD_DEV_EXTRACT=int(os.environ.get('PAYLOAD_DEV_EXTRACT','0')),
                   PAYLOAD_USB_WCID=int(os.environ.get('PAYLOAD_USB_WCID','0')),
                   PAYLOAD_FLASH_SCRATCH_TRIAL=int(os.environ.get('PAYLOAD_FLASH_SCRATCH_TRIAL','0')),
-                  PAYLOAD_TEXT_SHELL=int(os.environ.get('PAYLOAD_TEXT_SHELL','0')),
-                  PAYLOAD_NAND_HISTORY_QUALIFIED=int(os.environ.get('PAYLOAD_NAND_HISTORY_QUALIFIED','0')),
-                  PAYLOAD_NISI_QUALIFIED=int(os.environ.get('PAYLOAD_NISI_QUALIFIED','0')))
+                  PAYLOAD_TEXT_SHELL=int(os.environ.get('PAYLOAD_TEXT_SHELL','0')))
     if model:inputs.update(model=model,profile='milestone-n')
     digest=hashlib.sha256(json.dumps(inputs,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     return inputs,digest

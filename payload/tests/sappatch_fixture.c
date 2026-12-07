@@ -337,9 +337,10 @@ uint32_t nand_history_mapped(void) {
 }
 const struct patch_region *__real_patch_find_region(uint32_t id, uint32_t fw);
 const struct patch_region *__wrap_patch_find_region(uint32_t id, uint32_t fw) {
+    (void)fw;
     if (use_catalog) return __real_patch_find_region(id, fw);
     for (unsigned i = 0; i < 3; ++i)
-        if (regions[i].id == id && regions[i].firmware == fw)
+        if (regions[i].id == id)
             return &regions[i];
     return 0;
 }

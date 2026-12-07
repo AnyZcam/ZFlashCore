@@ -43,7 +43,7 @@ def linked(folder, loaders):
     model, build = struct.unpack("<QQ", emu.mem_read(scratch, 16))
     tag = receipt.get("build_tag", "")
     suffix = f" [{tag}]".encode("ascii") if tag else b""
-    label = b"ZR shutdown-v1 / rev43 usb-shell ZR-milestone-N 2026-11-13" + suffix + b"\0"
+    label = b"ZR shutdown-v1 / rev43 usb-shell ZR 2026-11-13" + suffix + b"\0"
     assert bytes(emu.mem_read(model, 3)) == b"ZR\0"
     assert bytes(emu.mem_read(build, len(label))) == label
 

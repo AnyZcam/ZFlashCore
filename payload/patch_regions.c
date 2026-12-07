@@ -116,8 +116,9 @@ const struct patch_identity *patch_device_identity(void) {
 }
 const struct patch_region *patch_find_region(uint32_t id, uint32_t firmware) {
 #if defined(PAYLOAD_MODEL_ZR) || defined(PAYLOAD_MODEL_Z8) || defined(PAYLOAD_MODEL_Z6III) || defined(PAYLOAD_MODEL_ZF) || defined(PAYLOAD_MODEL_Z5II) || defined(PAYLOAD_MODEL_Z9) || defined(PAYLOAD_MODEL_Z50II)
+    (void)firmware;
     for (unsigned i = 0; i < sizeof regions / sizeof *regions; ++i)
-        if (regions[i].id == id && regions[i].firmware == firmware)
+        if (regions[i].id == id)
             return &regions[i];
 #else
     (void)id;

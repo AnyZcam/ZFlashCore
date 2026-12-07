@@ -8,10 +8,7 @@
 #        ./build.sh --model zr --milestone-c [out.BIN]
 #        ./build.sh z8 --milestone-c [out.BIN]  (also --model z8)
 #        ./build.sh --model zr --milestone-n [out.BIN]
-#        ./build.sh --model zr --nand-history-trial --milestone-n [out.BIN]
-#        ./build.sh --model z8 --nand-history-trial --milestone-n [out.BIN]
 #        ./build.sh --model z6iii --milestone-n [out.BIN]
-#        ./build.sh --model z6iii --nand-history-trial --milestone-n [out.BIN]
 set -e
 cd "$(dirname "$0")"
 CC=${CROSS_COMPILE:-aarch64-linux-gnu-}gcc
@@ -41,19 +38,7 @@ elif [ "${1:-}" = z8 ]; then
     model=z8
     shift
 fi
-# Only an explicit trial invocation can enable the private NAND history writer.
-PAYLOAD_NAND_HISTORY_QUALIFIED=0
-PAYLOAD_NISI_QUALIFIED=0
-if [ "${1:-}" = --nand-history-trial ]; then
-    shift
-    if { [ "$model" != zr ] && [ "$model" != z8 ] && [ "$model" != z6iii ] && [ "$model" != zf ] && [ "$model" != z5ii ] && [ "$model" != z9 ] && [ "$model" != z50ii ]; } || [ "${1:-}" != --milestone-n ]; then
-        printf '%s\n' '--nand-history-trial requires --model zr|z8|z6iii|zf|z5ii|z9|z50ii and --milestone-n' >&2
-        exit 2
-    fi
-    PAYLOAD_NAND_HISTORY_QUALIFIED=1
-fi
-export PAYLOAD_NAND_HISTORY_QUALIFIED PAYLOAD_NISI_QUALIFIED
-CFLAGS="$CFLAGS -DPAYLOAD_NAND_HISTORY_QUALIFIED=$PAYLOAD_NAND_HISTORY_QUALIFIED -DPAYLOAD_NISI_QUALIFIED=$PAYLOAD_NISI_QUALIFIED"
+# NAND history and NISI mutation are always compiled in for milestone N.
 if [ "${1:-}" = --milestone-a ] || [ "${1:-}" = --milestone-b5 ]; then
     milestone=${1#--}
     shift
@@ -61,14 +46,14 @@ if [ "${1:-}" = --milestone-a ] || [ "${1:-}" = --milestone-b5 ]; then
     case "$model" in zr) define=PAYLOAD_MODEL_ZR; tag=ZR ;; z8) define=PAYLOAD_MODEL_Z8; tag=Z8 ;; z6iii) define=PAYLOAD_MODEL_Z6III; tag=Z6III ;; zf) define=PAYLOAD_MODEL_ZF; tag=ZF ;; z5ii) define=PAYLOAD_MODEL_Z5II; tag=Z5II ;; z9) define=PAYLOAD_MODEL_Z9; tag=Z9 ;; z50ii) define=PAYLOAD_MODEL_Z50II; tag=Z50II ;; esac
     sources=platform
     case "$milestone" in
-        milestone-a) CFLAGS="$CFLAGS -DPAYLOAD_MILESTONE_A"; suffix=MILESTONE-A ;;
+        milestone-a) CFLAGS="$CFLAGS -DPAYLOAD_MILESTONE_A"; suffix=A ;;
         milestone-b5)
             if { [ "$model" != zr ] && [ "$model" != z8 ] && [ "$model" != zf ] && [ "$model" != z5ii ] && [ "$model" != z9 ] && [ "$model" != z50ii ]; } || [ "${USB_PORTPARAM:-0}" != 0 ]; then
                 printf '%s\n' 'B.5 requires --model zr|z8|zf|z5ii|z9|z50ii and USB_PORTPARAM=0' >&2; exit 2
             fi
             CFLAGS="$CFLAGS -DPAYLOAD_MILESTONE_B5 -DUSB_ENUM_ONLY -DUSB_PORTPARAM=0"
             sources='usb_enum_main platform memory usb/board usb/dwc3 usb/ep0'
-            suffix=MILESTONE-B5 ;;
+            suffix=B5 ;;
     esac
     CFLAGS="$CFLAGS -D$define"
     build_dir=build-$model-$milestone
@@ -126,8 +111,7 @@ if [ "${1:-}" = --milestone-c ] || [ "${1:-}" = --milestone-n ]; then
     fi
     build_dir=build-$model-milestone-$(printf '%s' "$variant" | tr 'A-Z' 'a-z')
     payload=$build_dir/payload
-    default_image=SAPPLED-$tag-MILESTONE-$variant.BIN
-    if [ "$PAYLOAD_NAND_HISTORY_QUALIFIED" = 1 ]; then default_image=SAPPLED-$tag-MILESTONE-$variant-HISTTRIAL.BIN; fi
+    default_image=SAPPLED-$tag-$variant.BIN
     link_profile="--defsym=__shell_profile=1 --defsym=__${model}_profile=1 --defsym=__payload_base=$base"
     CFLAGS="$CFLAGS -D$define -DPAYLOAD_MILESTONE_C -DUSB_SHELL -include shell_ffconf.h -DUSB_PORTPARAM=0"
     if [ "$variant" = N ]; then

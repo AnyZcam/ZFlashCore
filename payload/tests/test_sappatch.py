@@ -127,18 +127,9 @@ class Fixture(unittest.TestCase):
                 "crc32.c",
             ]
         subprocess.run(compiler + ["-o", str(so)], cwd=P, check=True)
-        cls.unqualified = C.CDLL(str(so))
-        cls.unqualified.fixture_step.restype = C.c_char_p
-        qualified = Path(cls.tmp.name) / "qualified.so"
-        subprocess.run(compiler + ["-DPAYLOAD_NAND_HISTORY_QUALIFIED=1", "-DPAYLOAD_NISI_QUALIFIED=1", "-o", str(qualified)], cwd=P, check=True)
-        nor_only=Path(cls.tmp.name)/"nor_qualified.so"
-        subprocess.run(compiler+["-DPAYLOAD_NAND_HISTORY_QUALIFIED=1","-o",str(nor_only)],cwd=P,check=True)
-        cls.nor_only=C.CDLL(str(nor_only))
-        cls.nor_only.fixture_step.restype=C.c_char_p
-        cls.nor_only.fixture_bytes.restype=C.POINTER(C.c_ubyte)
-        cls.dll = C.CDLL(str(qualified))
-        for lib in (cls.dll,cls.nor_only,cls.unqualified):
-            lib.fixture_take_output.restype=C.c_char_p
+        cls.dll = C.CDLL(str(so))
+        cls.dll.fixture_bytes.restype=C.POINTER(C.c_ubyte)
+        cls.dll.fixture_take_output.restype=C.c_char_p
         cls.dll.fixture_step.restype = C.c_char_p
         cls.dll.fixture_start.argtypes = [
             C.c_void_p,
@@ -193,8 +184,8 @@ class Fixture(unittest.TestCase):
         self.start(noop)
         self.assertIn("no changes", self.finish())
         bad = []
-        # magic, version, reserved, region, firmware, vendor string, model string, body hash
-        for where in (0, 8, 14, 20, 24, 32, 64, 224):
+        # magic, version, reserved, region, vendor string, model string, body hash
+        for where in (0, 8, 14, 20, 32, 64, 224):
             a = bytearray(p)
             a[where] ^= 1
             bad.append(a)
@@ -450,18 +441,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual(self.dll.hist_occupied(),0)
         self.assertEqual(self.count("stale_ops"),0)
 
-    def test_unqualified_member_refuses_whole_transaction(self):
-        p=self.mixed_file([package(self.memory(0,2*UNIT-73),[(1,b"P")],EG),
-                           package(bytes(8192),[(2049,b"Q")],NISI)])
-        d=self.nor_only; d.fixture_reset(); d.fixture_start(p,len(p),2,0,0)
-        out = d.fixture_step() + d.fixture_step()
-        self.assertIn(b'PLUGIN metadata=ok vendor="Nikon" model="ZR"', out)
-        self.assertIn(b"unavailable", out)
-        for key in ("writes","history_writes","logical_writes","eg_bytes"):
-            self.assertEqual(C.c_uint.in_dll(d,key).value,0)
-
     def test_histtrial_marker_never_reads_eg(self):
-        self.dll = self.nor_only
         self.dll.fixture_reset()
         stock = self.memory(1, UNIT)
         marker = package(stock, [(12, b"MARK")], SCRATCH)
@@ -755,17 +735,6 @@ class Fixture(unittest.TestCase):
             self.assertIn("ERR PLUGIN",self.finish())
         self.assertEqual(self.count("flash_reads")+self.count("writes")+self.count("history_writes"),0)
 
-    def test_unqualified_build_and_nand_target(self):
-        d=self.unqualified
-        d.fixture_reset()
-        d.fixture_start(None,0,0,0,0)
-        self.assertIn(b"unavailable", d.fixture_step())
-        self.assertEqual(C.c_uint.in_dll(d,"flash_reads").value,0)
-        self.assertEqual(C.c_uint.in_dll(d,"writes").value,0)
-        self.assertEqual(C.c_uint.in_dll(d,"history_writes").value,0)
-        self.start(package(self.memory(2,8192),[(1,b"a")],NISI),nand=True)
-        self.assertIn("unavailable", self.finish())
-
     def test_shared_media_primitives_used(self):
         eg = self.memory(0, 2 * UNIT - 73)
         nisi = self.memory(2, 8192)
@@ -809,8 +778,9 @@ class Fixture(unittest.TestCase):
                              (b"Nikon", b"ZR", region_id, 0x0001000A, base, length, unit))
             self.assertEqual(bytes(r.package), vendor)
             self.assertEqual(bytes(r.stock), stock)
-            self.assertFalse(bool(find(region_id, 0x0001000B)),
-                             f"C1.11 row unexpectedly present for region {region_id:#x}")
+            self.assertTrue(bool(find(region_id, 0x0001000B)),
+                            f"region {region_id:#x} lookup must ignore the declared firmware")
+            self.assertEqual(find(region_id, 0x0001000B).contents.firmware, 0x0001000A)
         # Retired legacy PATCH_ZR_885 (0x80000001 at tail u885) must be absent from real catalog.
         self.assertFalse(bool(find(0x80000001, 0x0001000A)),
                          "retired PATCH_ZR_885 unexpectedly present in catalog")
@@ -824,15 +794,15 @@ class Fixture(unittest.TestCase):
             out = self.finish()
             self.assertIn("ERR PLUGIN target", out)
             self.assertEqual((self.count("flash_reads"), self.count("writes"), self.count("erases")), (0, 0, 0))
-        # Check-path with real catalog rejects a C1.11 EG header with PATCH_TARGET.
+        # A member declaring a different firmware version still verifies against the
+        # pinned catalog bytes — the region pre-image digest is the real target check.
         eg_c111 = bytearray(package(self.memory(0, UNIT), [(12, b"X")], EG, fw=0x0001000B, pkg=vendor))
         self.dll.fixture_reset()
         self.set_counter("use_catalog", 1)
         self.start(bytes(eg_c111), check=True)
         out = self.finish()
-        self.assertIn("PLUGIN metadata=fail error=target", out)
-        self.assertIn("ERR PLUGIN target", out)
-        self.assertEqual((self.count("flash_reads"), self.count("writes"), self.count("erases")), (0, 0, 0))
+        self.assertIn("DONE PLUGIN CHECK", out)
+        self.assertEqual((self.count("writes"), self.count("erases")), (0, 0))
 
     def test_explicit_metadata_gate_on_check_install_and_revert(self):
         eg = self.memory(0, 2 * UNIT - 73)
@@ -861,7 +831,6 @@ class Fixture(unittest.TestCase):
         cases = [
             ("wrong_vendor", package(stock_u, [(8, b"OK")], vendor="Canon")),
             ("wrong_model", package(stock_u, [(8, b"OK")], model="Z6III")),
-            ("wrong_firmware", package(stock_u, [(8, b"OK")], fw=0x0001000B)),
             ("legacy_v1_header", b"SAPATCH\0\x01\x00\xc0\x00\x58\x00\x01\x00" + bytes(240)),
             ("legacy_v3_header", bytes(legacy_v3)),
             ("old_magic_v5", bytes(old_magic_v5)),
@@ -879,6 +848,19 @@ class Fixture(unittest.TestCase):
                     self.assertEqual((self.count("flash_reads"), self.count("page_reads"),
                                       self.count("writes"), self.count("erases"), self.count("history_writes")),
                                      (0, 0, 0, 0, 0))
+
+        # A member declaring another firmware version is not refused: metadata reports the
+        # declared value and the region pre-image bytes are the real target check.
+        wrong_fw = package(stock_u, [(8, b"OK")], fw=0x0001000B)
+        self.dll.fixture_reset()
+        self.start(wrong_fw, nand=2, check=True)
+        fw_out = self.finish()
+        self.assertIn('PLUGIN metadata=ok vendor="Nikon" model="ZR" firmware=0001000b members=00000001', fw_out)
+        self.assertIn("DONE PLUGIN CHECK", fw_out)
+        self.dll.fixture_reset()
+        self.start(wrong_fw, nand=2)
+        self.assertIn("DONE PLUGIN active", self.finish())
+        self.assertGreater(self.count("writes"), 0)
 
         # Directive 6: package digest is provenance/informational ONLY (zero or arbitrary digest PASSES!).
         self.dll.fixture_reset()

@@ -172,7 +172,7 @@ int patch_header_metadata_check(const struct patch_header *h, uint64_t file_size
         file_size - h->data > h->region_bytes)
         return PATCH_FORMAT;
     if (!device || memcmp(h->vendor, device->vendor, sizeof h->vendor) ||
-        memcmp(h->model, device->model, sizeof h->model) || h->firmware != device->firmware)
+        memcmp(h->model, device->model, sizeof h->model))
         return PATCH_TARGET;
     return PATCH_OK;
 }
@@ -180,7 +180,7 @@ int patch_header_metadata_check(const struct patch_header *h, uint64_t file_size
  * geometry and ensures declared region_bytes fits the catalog extent. Package
  * and whole-region digests remain informational provenance only. */
 int patch_header_layout_check(const struct patch_header *h, const struct patch_region *region) {
-    if (!region || h->region != region->id || h->firmware != region->firmware ||
+    if (!region || h->region != region->id ||
         memcmp(h->vendor, region->vendor, sizeof h->vendor) ||
         memcmp(h->model, region->model, sizeof h->model) ||
         !h->region_bytes || h->region_bytes > region->length)

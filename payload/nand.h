@@ -5,19 +5,19 @@
 #include "scout_abi.h"
 #include "model_profile.h"
 #if defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z8)
-#define NAND_BUILD_ID "rev43 usb-shell Z8-milestone-N 2026-11-13"
+#define NAND_BUILD_ID "rev43 usb-shell Z8 2026-11-13"
 #elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z6III)
-#define NAND_BUILD_ID "rev43 usb-shell Z6III-milestone-N 2026-11-13"
+#define NAND_BUILD_ID "rev43 usb-shell Z6III 2026-11-13"
 #elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_ZF)
-#define NAND_BUILD_ID "rev43 usb-shell Zf-milestone-N 2026-12-05"
+#define NAND_BUILD_ID "rev43 usb-shell Zf 2026-12-05"
 #elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z5II)
-#define NAND_BUILD_ID "rev43 usb-shell Z5II-milestone-N 2026-12-05"
+#define NAND_BUILD_ID "rev43 usb-shell Z5II 2026-12-05"
 #elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z9)
-#define NAND_BUILD_ID "rev43 usb-shell Z9-milestone-N 2026-12-06"
+#define NAND_BUILD_ID "rev43 usb-shell Z9 2026-12-06"
 #elif defined(PAYLOAD_MILESTONE_N) && defined(PAYLOAD_MODEL_Z50II)
-#define NAND_BUILD_ID "rev43 usb-shell Z50II-milestone-N 2026-12-06"
+#define NAND_BUILD_ID "rev43 usb-shell Z50II 2026-12-06"
 #elif defined(PAYLOAD_MILESTONE_N)
-#define NAND_BUILD_ID "rev43 usb-shell ZR-milestone-N 2026-11-13"
+#define NAND_BUILD_ID "rev43 usb-shell ZR 2026-11-13"
 #else
 #define NAND_BUILD_ID "rev43 usb-shell nor-stream 2026-11-11"
 #endif

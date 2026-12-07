@@ -44,17 +44,17 @@ const FATFS *app_volume(void);
 #define BUILD_ID NAND_BUILD_ID
 #elif defined(PAYLOAD_MILESTONE_C)
 #ifdef PAYLOAD_MODEL_Z8
-#define BUILD_ID "rev43 usb-shell Z8-milestone-C2"
+#define BUILD_ID "rev43 usb-shell Z8"
 #elif defined(PAYLOAD_MODEL_ZF)
-#define BUILD_ID "rev43 usb-shell Zf-milestone-C2"
+#define BUILD_ID "rev43 usb-shell Zf"
 #elif defined(PAYLOAD_MODEL_Z5II)
-#define BUILD_ID "rev43 usb-shell Z5II-milestone-C2"
+#define BUILD_ID "rev43 usb-shell Z5II"
 #elif defined(PAYLOAD_MODEL_Z9)
-#define BUILD_ID "rev43 usb-shell Z9-milestone-C2"
+#define BUILD_ID "rev43 usb-shell Z9"
 #elif defined(PAYLOAD_MODEL_Z50II)
-#define BUILD_ID "rev43 usb-shell Z50II-milestone-C2"
+#define BUILD_ID "rev43 usb-shell Z50II"
 #else
-#define BUILD_ID "rev43 usb-shell ZR-milestone-C2"
+#define BUILD_ID "rev43 usb-shell ZR"
 #endif
 #else
 #define BUILD_ID NAND_BUILD_ID
