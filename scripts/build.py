@@ -29,24 +29,40 @@ ZR_CARD_BASENAME_BYTES = CARD_BASENAME_BYTES
 EG_PROGRAM_BYTES = {'control': 256, 'batch': 2048, 'unit': 131072}
 
 
-def card_image_name(model, label, options, tag):
+RESERVED_NAME_TOKENS = {'DEV', 'TEXT', 'DIRTY', 'HISTTRIAL', 'HIST', 'FLASHTRIAL', 'FLASH',
+                        'WCID', 'PULLPERF', 'PULL', 'POLL', 'EGCONTROL', 'EGCTL', 'EGBATCH',
+                        'EGB', 'EGUNIT', 'EGU', 'N', 'C2', 'A', 'B5', 'SHELL', 'USB', 'FATFS'}
+
+
+def card_image_name(model, options, tag, git_state=None):
     tail = '-' + tag if tag else ''
     if not all(c.isascii() and (c.isalnum() or c in '-_.') for c in tag):
         raise ValueError(f'{model.upper()} --name must use ASCII letters, digits, dots, underscores or hyphens')
+    if tag != tag.strip('.-_') or '..' in tag or '--' in tag:
+        raise ValueError(f'{model.upper()} --name must not start/end with a separator or contain doubled separators')
+    reserved_hit = next((t for t in tag.upper().split('-') if t in RESERVED_NAME_TOKENS), None)
+    if reserved_hit is not None:
+        raise ValueError(f'{model.upper()} --name {tag!r} collides with built-in option token {reserved_hit!r}')
     version_file = ROOT / 'VERSION'
     version = version_file.read_text().strip() if version_file.exists() else 'dev'
-    if not options and not tag:
-        return f'SAPP-{model.upper()}-{version}.BIN'
-    name = f'SAPP-{model.upper()}-{label}{options}{tail}.BIN'
+    if not all(c.isascii() and (c.isalnum() or c in '-_.') for c in version) or not version:
+        raise ValueError(f'{model.upper()} VERSION file contains invalid characters')
+    ident, rest_opts, rest_tail = version, options, tail
+    if options.startswith('-DEV'):
+        commit, dirty = git_state if git_state is not None else git_build_state()
+        ident = f'g{commit[:8]}' if commit else 'dev'
+        rest_opts = options.removeprefix('-DEV')
+        rest_tail += '-dirty' if dirty else ''
+    name = f'SAPP-{model.upper()}-{ident}{rest_opts}{rest_tail}.bin'
     if len(name) <= CARD_BASENAME_BYTES:
         return name
-    short = {'HISTTRIAL': 'HIST', 'FLASHTRIAL': 'FLASH', 'FRAMED': 'FRM',
-             'PULLPERF': 'PULL', 'EGCONTROL': 'EGCTL', 'EGBATCH': 'EGB'}
-    compact = ''.join('-' + short.get(token, token) for token in options.split('-') if token)
-    name = f"SAPP-{model.upper()}-{label.removeprefix('MILESTONE-')}{compact}{tail}.BIN"
+    short = {'HISTTRIAL': 'HIST', 'FLASHTRIAL': 'FLASH',
+             'PULLPERF': 'PULL', 'EGCONTROL': 'EGCTL', 'EGBATCH': 'EGB', 'EGUNIT': 'EGU'}
+    compact = ''.join('-' + short.get(token, token) for token in rest_opts.split('-') if token)
+    name = f"SAPP-{model.upper()}-{ident}{compact}{rest_tail}.bin"
     if len(name) > CARD_BASENAME_BYTES:
         raise ValueError(f'{model.upper()} card filename is {len(name)} bytes after shortening profile labels; '
-                         f'use a shorter --name to fit {CARD_BASENAME_BYTES} bytes including .BIN')
+                         f'use a shorter --name to fit {CARD_BASENAME_BYTES} bytes including .bin')
     return name
 
 
@@ -338,12 +354,10 @@ def main():
         stem = '' if profile == 'fatfs' else '-' + profile
         build_dir = 'build' + stem
         binary = Path('payload' + stem)
-        label = variant
     else:
         flags = ['--milestone-' + profile]
         build_dir = f'build-{model}-milestone-{variant.lower()}'
         binary = Path(build_dir) / 'payload'
-        label = 'MILESTONE-' + variant
     app = profile in ('c', 'n', 'shell')
     if args.wcid and not app:
         parser.error('--wcid requires a shell profile with the EP0 status observer')
@@ -355,29 +369,36 @@ def main():
     pull_return_service = args.dev_extract and (model, profile) == ('zr', 'n')
     if args.eg_perf and not (args.dev_extract and args.flash_scratch_trial):
         parser.error('--eg-perf requires --dev-extract --flash-scratch-trial on ZR milestone N')
-    suffix = '-DEV' if args.dev_extract else ''
+    if args.dev_extract and not app:
+        parser.error('--dev-extract requires a shell profile')
+    if args.text_shell and not app:
+        parser.error('--text-shell requires a shell profile')
+    dev_tok = '-DEV' if args.dev_extract else ''
+    var_tok = '-' + variant if profile != profiles[0] else ''
+    rest = ''
     if args.nand_history_trial:
         flags.insert(0, '--nand-history-trial')
-        suffix += '-HISTTRIAL'
+        rest += '-HISTTRIAL'
     if args.flash_scratch_trial:
-        suffix += '-FLASHTRIAL'
-    if app and not args.text_shell:
-        suffix += '-FRAMED'
+        rest += '-FLASHTRIAL'
+    if app and args.text_shell:
+        rest += '-TEXT'
     if args.wcid:
-        suffix += '-WCID'
+        rest += '-WCID'
     if args.pull_perf:
-        suffix += '-PULLPERF'
+        rest += '-PULLPERF'
     if args.pull_service_trial:
-        suffix += '-POLL'
+        rest += '-POLL'
     if args.eg_perf:
-        suffix += '-EG' + args.eg_perf.upper()
+        rest += '-EG' + args.eg_perf.upper()
+    git_state = git_build_state(ROOT)
     try:
-        image = card_image_name(model, label, suffix, args.name)
+        image = card_image_name(model, dev_tok + var_tok + rest, args.name, git_state)
     except ValueError as err:
         parser.error(str(err))
     if args.name:
-        suffix += '-' + args.name
-    out = ROOT / 'out' / f'{model}-{variant.lower()}{suffix.lower()}'
+        rest += '-' + args.name
+    out = ROOT / 'out' / f'{model}-{variant.lower()}{dev_tok.lower()}{rest.lower()}'
     out.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix=f'sappos-{model}-') as tmp:
@@ -403,7 +424,7 @@ def main():
                    PAYLOAD_NAND_HISTORY_QUALIFIED=str(int(args.nand_history_trial)),
                    PAYLOAD_NISI_QUALIFIED='0',
                    PAYLOAD_DEV_EXTRACT=str(int(args.dev_extract)), PAYLOAD_TEXT_SHELL=str(int(args.text_shell)))
-        git_commit, git_dirty = git_build_state(ROOT)
+        git_commit, git_dirty = git_state
         utc_epoch, utc_iso = build_utc_now()
         baked_inputs = compute_inputs_sha256(work, model, profile, env)
         version_header, build_tag = format_build_version_header(
@@ -427,7 +448,7 @@ def main():
                 shutil.copyfile(work / binary.with_suffix(ext), dest / ('payload' + ext))
         shutil.copyfile(work / image, out / image)
         checksum = digest(out / image)
-        sidecar = (work / image).with_suffix('.BIN.sha256')
+        sidecar = (work / image).with_suffix('.bin.sha256')
         if sidecar.exists() and sidecar.read_text().split()[0] != checksum:
             raise ValueError(f'packaged checksum mismatch for {image}')
         (out / (image + '.sha256')).write_text(f'{checksum}  {image}\n')

@@ -90,7 +90,7 @@ int client_card_writing(void) {
 #if PAYLOAD_SAP1
 static const char active_path[]="0:/SAPPLED.BIN";
 static int boot_prefix(const char *name) {
-    for (const char *p="SAPPLED"; *p; ++p)
+    for (const char *p="SAPP"; *p; ++p)
         if (!*name || ff_wtoupper(client_codepoint(&name))!=(unsigned char)*p) return 0;
     return 1;
 }
@@ -121,7 +121,7 @@ static FRESULT park_file(const char *src,unsigned *seq,char dst[32]) {
         if (++(*seq)==0) return FR_EXIST;
     }
 }
-/* Find one SAPPLED-prefixed root file other than the requested source.
+/* Find one SAPP-prefixed .bin root file other than the requested source.
  * Re-scans cleanly after each rename so FatFs never mutates an open DIR. */
 static FRESULT next_stray(const char *source_name,char out[CLIENT_NAME_MAX+4],int *found) {
     DIR dir;
@@ -132,7 +132,7 @@ static FRESULT next_stray(const char *source_name,char out[CLIENT_NAME_MAX+4],in
     while ((r=f_readdir(&dir,&info))==FR_OK && info.fname[0]) {
         patch_control_point();
         if (whiteboard_cancelled()) { r=FR_DENIED; break; }
-        if ((info.fattrib&AM_DIR) || !boot_prefix(info.fname)) continue;
+        if ((info.fattrib&AM_DIR) || !boot_prefix(info.fname) || !has_bin_suffix(info.fname)) continue;
         if (same_name(info.fname,source_name)) continue;
         make_path(info.fname,out);
         *found=1;
