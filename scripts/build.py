@@ -31,15 +31,19 @@ EG_PROGRAM_BYTES = {'control': 256, 'batch': 2048, 'unit': 131072}
 
 def card_image_name(model, label, options, tag):
     tail = '-' + tag if tag else ''
-    name = f'SAPPLED-{model.upper()}-{label}{options}{tail}.BIN'
     if not all(c.isascii() and (c.isalnum() or c in '-_.') for c in tag):
         raise ValueError(f'{model.upper()} --name must use ASCII letters, digits, dots, underscores or hyphens')
+    version_file = ROOT / 'VERSION'
+    version = version_file.read_text().strip() if version_file.exists() else 'dev'
+    if not options and not tag:
+        return f'SAPP-{model.upper()}-{version}.BIN'
+    name = f'SAPP-{model.upper()}-{label}{options}{tail}.BIN'
     if len(name) <= CARD_BASENAME_BYTES:
         return name
     short = {'HISTTRIAL': 'HIST', 'FLASHTRIAL': 'FLASH', 'FRAMED': 'FRM',
              'PULLPERF': 'PULL', 'EGCONTROL': 'EGCTL', 'EGBATCH': 'EGB'}
     compact = ''.join('-' + short.get(token, token) for token in options.split('-') if token)
-    name = f"SAPPLED-{model.upper()}-{label.removeprefix('MILESTONE-')}{compact}{tail}.BIN"
+    name = f"SAPP-{model.upper()}-{label.removeprefix('MILESTONE-')}{compact}{tail}.BIN"
     if len(name) > CARD_BASENAME_BYTES:
         raise ValueError(f'{model.upper()} card filename is {len(name)} bytes after shortening profile labels; '
                          f'use a shorter --name to fit {CARD_BASENAME_BYTES} bytes including .BIN')
@@ -66,7 +70,7 @@ def git_build_state(repo_root=ROOT):
             stderr=subprocess.DEVNULL, text=True).strip()
         untracked = subprocess.check_output(
             ['git', '-C', str(repo_root), 'ls-files', '--others', '--exclude-standard',
-             '--', 'payload', 'scripts'],
+             '--', 'payload', 'scripts', 'support'],
             stderr=subprocess.DEVNULL, text=True).strip()
         dirty = bool(tracked or untracked)
     except (OSError, subprocess.CalledProcessError):
@@ -390,12 +394,9 @@ def main():
                            cwd=work, check=True)
         if args.eg_perf:
             stage_eg_perf(work, args.eg_perf)
-        if (ROOT / 'support').is_dir():
-            for name in ('z6iii_nvme_b.S', 'splice_island.py'):
-                shutil.copyfile(ROOT / 'support' / name, work.parent / name)
-            shutil.copyfile(ROOT / 'support/SAPPLED-Z6III.BIN', work.parent.parent / 'SAPPLED-Z6III.BIN')
-        elif model == 'z6iii' and profile not in ('n', 'a'):
-            raise SystemExit(f'z6iii profile {profile!r} requires legacy support carrier files not shipped in ZFlashCore; use --milestone n or a')
+        for name in ('z6iii_nvme_b.S', 'splice_island.py'):
+            shutil.copyfile(ROOT / 'support' / name, work.parent / name)
+        shutil.copyfile(ROOT / 'support/SAPPLED-Z6III.BIN', work.parent.parent / 'SAPPLED-Z6III.BIN')
         env = dict(os.environ, USB_PORTPARAM='0', PYTHONDONTWRITEBYTECODE='1',
                    PAYLOAD_USB_WCID=str(int(args.wcid)),
                    PAYLOAD_FLASH_SCRATCH_TRIAL=str(int(args.flash_scratch_trial)),
