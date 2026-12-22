@@ -26,7 +26,7 @@ static int identity_valid(const struct mixed_root *r) {
         !patch_id_string_valid(m->model_name,sizeof m->model_name) ||
         memcmp(m->vendor,dev->vendor,sizeof m->vendor) ||
         memcmp(m->model_name,dev->model,sizeof m->model_name) ||
-        m->firmware!=dev->firmware || m->model!=patch_model_compat_id(m->model_name) ||
+        m->model!=patch_model_compat_id(m->model_name) ||
         m->name[CLIENT_NAME_MAX] || !client_basename(m->name) || !capacity(m) || !m->units) return 0;
     unsigned name_len=0; while(m->name[name_len]) ++name_len;
     for (unsigned i=name_len+1;i<sizeof m->name;++i) if (m->name[i]) return 0;
