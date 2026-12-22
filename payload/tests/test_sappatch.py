@@ -861,6 +861,10 @@ class Fixture(unittest.TestCase):
         self.start(wrong_fw, nand=2)
         self.assertIn("DONE PLUGIN active", self.finish())
         self.assertGreater(self.count("writes"), 0)
+        self.assertGreater(self.dll.hist_occupied(), 0)
+        self.start(nand=2, revert=True)
+        self.assertIn("DONE PLUGIN REVERT stock", self.finish())
+        self.assertEqual(self.dll.hist_occupied(), 0)
 
         # Directive 6: package digest is provenance/informational ONLY (zero or arbitrary digest PASSES!).
         self.dll.fixture_reset()
